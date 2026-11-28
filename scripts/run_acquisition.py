@@ -117,9 +117,24 @@ FALLBACK_QUERIES: dict[str, list[str]] = {
         "analista de redes sociales",
         "gestor de contenidos digitales",
     ],
+    "negocios_internacionales": [
+        "analista de comercio exterior",
+        "profesional de comercio exterior",
+        "auxiliar de comercio exterior",
+        "analista de operaciones de comercio exterior",
+        "agente de aduanas",
+        "analista de importaciones y exportaciones",
+        "coordinador de logistica internacional",
+        "freight forwarder",
+        "trader internacional",
+        "ejecutivo de cuenta internacional",
+        "analista de negocios internacionales",
+        "business development internacional",
+        "analista de supply chain",
+    ],
 }
 
-DEFAULT_DOMAINS = ["data_analytics", "artificial_intelligence", "criminology", "cybersecurity", "education", "project_management", "software", "software_engineering", "marketing_commercial"]
+DEFAULT_DOMAINS = ["data_analytics", "artificial_intelligence", "criminology", "cybersecurity", "education", "project_management", "software", "software_engineering", "marketing_commercial", "negocios_internacionales"]
 
 
 # ---------------------------------------------------------------------------
