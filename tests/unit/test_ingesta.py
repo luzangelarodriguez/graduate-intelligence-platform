@@ -35,6 +35,11 @@ from scripts.ingesta.ingest_microcurriculos import (
     _is_protected_or_empty,
     _PROTECTED_ERR,
     _MIN_USEFUL_CHARS,
+    verify_constraints,
+    _lookup_especializacion,
+    _insert_microcurriculo,
+    _insert_skills,
+    _insert_especializacion,
 )
 
 
@@ -880,3 +885,249 @@ class TestRegressionExistingPrograms:
         bad = [i for i in imports
                if "load_microcurriculos" in i or "ingest_program" in i]
         assert bad == [], f"New ingesta script imports old extractor: {bad}"
+
+
+# ── TestVerifyConstraints ─────────────────────────────────────────────────────
+
+class TestVerifyConstraints:
+    """Uses a simple mock cursor — no DB required."""
+
+    class _MockCursor:
+        def __init__(self, constraint_rows=(), index_rows=()):
+            self._constraint_rows = list(constraint_rows)
+            self._index_rows = list(index_rows)
+            self._call = 0
+
+        def execute(self, sql, params=None):
+            self._call += 1
+
+        def fetchall(self):
+            # First call: information_schema; second call: pg_index
+            if self._call == 1:
+                return self._constraint_rows
+            return self._index_rows
+
+    def test_all_faltante_when_empty(self):
+        cur = self._MockCursor()
+        result = verify_constraints(cur)
+        assert len(result) == 3
+        assert all(r["status"] == "faltante" for r in result)
+
+    def test_constraint_detected(self):
+        cur = self._MockCursor(
+            constraint_rows=[("especializaciones", ["nombre"])],
+        )
+        result = verify_constraints(cur)
+        esp = next(r for r in result if r["table"] == "especializaciones")
+        assert esp["status"] == "constraint"
+
+    def test_unique_index_detected(self):
+        cur = self._MockCursor(
+            index_rows=[("microcurriculos", ["document_hash"])],
+        )
+        result = verify_constraints(cur)
+        micro = next(r for r in result if r["table"] == "microcurriculos")
+        assert micro["status"] == "índice único"
+
+    def test_constraint_takes_precedence_over_index(self):
+        cur = self._MockCursor(
+            constraint_rows=[("microcurriculos", ["document_hash"])],
+            index_rows=[("microcurriculos", ["document_hash"])],
+        )
+        result = verify_constraints(cur)
+        micro = next(r for r in result if r["table"] == "microcurriculos")
+        assert micro["status"] == "constraint"
+
+    def test_msg_format(self):
+        cur = self._MockCursor()
+        result = verify_constraints(cur)
+        for r in result:
+            assert r["table"] in r["msg"]
+            assert "UNIQUE" in r["msg"]
+
+
+# ── TestApplyIdempotency ──────────────────────────────────────────────────────
+
+class TestApplyIdempotency:
+    """
+    Simulated DB: in-memory tables.
+    Verifies that running _insert_microcurriculo + _insert_skills twice
+    produces the same state (no duplicate rows).
+    """
+
+    def _make_state(self):
+        return {
+            "microcurriculos": {},    # hash -> id
+            "skills": set(),          # (micro_id, skill_norm, tipo)
+            "next_id": [1],
+        }
+
+    def _make_cursor(self, state):
+        """Return a mock cursor backed by the shared state dict."""
+
+        class _Cur:
+            def __init__(self, s):
+                self._s = s
+                self._last = None
+
+            def execute(self, sql, params=None):
+                sql_stripped = sql.strip()
+                s = self._s
+                if "SELECT id FROM microcurriculos WHERE document_hash" in sql_stripped:
+                    h = params[0]
+                    existing_id = s["microcurriculos"].get(h)
+                    self._last = (existing_id,) if existing_id is not None else None
+                elif sql_stripped.startswith("INSERT INTO microcurriculos"):
+                    # params: (esp_id, prog, asig, sem, cred, src, hash, meth, text, meta)
+                    h = params[6]
+                    nid = s["next_id"][0]; s["next_id"][0] += 1
+                    s["microcurriculos"][h] = nid
+                    self._last = (nid,)
+                elif "SELECT id FROM microcurriculo_skills" in sql_stripped:
+                    key = (params[0], params[1], params[2])
+                    self._last = (1,) if key in s["skills"] else None
+                elif sql_stripped.startswith("INSERT INTO microcurriculo_skills"):
+                    # params: (micro_id, skill_original, skill_normalized, domain, tipo, score, src, lineage)
+                    key = (params[0], params[2], params[4])
+                    s["skills"].add(key)
+                    self._last = None
+                else:
+                    self._last = None
+
+            def fetchone(self):
+                return self._last
+
+        return _Cur(state)
+
+    def _make_record(self, doc_hash="abc123"):
+        return {
+            "programa": "Test Programa",
+            "asignatura": "Test Asignatura",
+            "semestre": "1",
+            "creditos": "3",
+            "source_document": "test.docx",
+            "document_hash": doc_hash,
+            "extraction_method": "ai_gpt4o_mini",
+            "clean_text": "texto de prueba",
+            "resultados_aprendizaje": [],
+            "contenidos": [],
+            "competencias": [],
+            "descripcion": "desc",
+            "split_method": "single",
+            "skills": [
+                {"texto": "Python", "tipo": "tecnica", "evidencia": "ev"},
+                {"texto": "análisis de datos", "tipo": "dominio", "evidencia": "ev2"},
+            ],
+        }
+
+    def test_insert_once_inserts(self):
+        state = self._make_state()
+        cur = self._make_cursor(state)
+        rec = self._make_record("hash1")
+        mid = _insert_microcurriculo(cur, rec, esp_id=5)
+        assert mid is not None
+        n = _insert_skills(cur, mid, rec)
+        assert n == 2
+
+    def test_insert_twice_no_duplicate(self):
+        state = self._make_state()
+        rec = self._make_record("hash2")
+
+        cur1 = self._make_cursor(state)
+        mid1 = _insert_microcurriculo(cur1, rec, esp_id=5)
+        assert mid1 is not None
+        _insert_skills(cur1, mid1, rec)
+
+        cur2 = self._make_cursor(state)
+        mid2 = _insert_microcurriculo(cur2, rec, esp_id=5)
+        assert mid2 is None, "Second insert should return None (already exists)"
+
+    def test_skills_idempotent(self):
+        state = self._make_state()
+        rec = self._make_record("hash3")
+
+        cur1 = self._make_cursor(state)
+        mid = _insert_microcurriculo(cur1, rec, esp_id=5)
+        n1 = _insert_skills(cur1, mid, rec)
+
+        cur2 = self._make_cursor(state)
+        n2 = _insert_skills(cur2, mid, rec)
+        assert n2 == 0, "Re-inserting same skills should insert 0"
+        assert len(state["skills"]) == n1, "No duplicate skill tuples"
+
+
+# ── TestLookupEspecializacion ─────────────────────────────────────────────────
+
+class TestLookupEspecializacion:
+
+    class _MockCursor:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def execute(self, sql, params=None):
+            pass
+
+        def fetchall(self):
+            return self._rows
+
+    def test_exact_match(self):
+        cur = self._MockCursor([(1, "Negocios Internacionales")])
+        result = _lookup_especializacion(cur, "Negocios Internacionales")
+        assert len(result) == 1
+        assert result[0]["id"] == 1
+
+    def test_normalized_match(self):
+        cur = self._MockCursor([(2, "negocios internacionales")])
+        result = _lookup_especializacion(cur, "Negocios Internacionales")
+        assert len(result) == 1
+
+    def test_no_match_returns_empty(self):
+        cur = self._MockCursor([(3, "Marketing y Publicidad")])
+        result = _lookup_especializacion(cur, "Ingeniería de Sistemas")
+        assert result == []
+
+    def test_multiple_matches_returned(self):
+        cur = self._MockCursor([
+            (4, "Marketing y Publicidad"),
+            (5, "Marketing Y Publicidad"),
+        ])
+        result = _lookup_especializacion(cur, "Marketing y Publicidad")
+        assert len(result) == 2
+
+    def test_duplicate_name_would_abort(self):
+        """≥2 matches must be detectable so caller can abort."""
+        cur = self._MockCursor([
+            (6, "Administración de Empresas"),
+            (7, "Administración de Empresas"),
+        ])
+        result = _lookup_especializacion(cur, "Administración de Empresas")
+        assert len(result) >= 2
+
+
+# ── TestInsertEspecializacion ─────────────────────────────────────────────────
+
+class TestInsertEspecializacion:
+
+    class _MockCursor:
+        def __init__(self, returning_id=99):
+            self._id = returning_id
+            self.last_sql = None
+            self.last_params = None
+
+        def execute(self, sql, params=None):
+            self.last_sql = sql
+            self.last_params = params
+
+        def fetchone(self):
+            return (self._id,)
+
+    def test_insert_uses_nivel_map(self):
+        cur = self._MockCursor(returning_id=42)
+        result = _insert_especializacion(cur, "Mi Programa", "pregrado")
+        assert result == 42
+        assert "Pregrado" in cur.last_params
+
+    def test_insert_no_on_conflict(self):
+        cur = self._MockCursor()
+        _insert_especializacion(cur, "Prog", "maestria")
+        assert "ON CONFLICT" not in cur.last_sql

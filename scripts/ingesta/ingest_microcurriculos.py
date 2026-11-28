@@ -87,7 +87,7 @@ _REQUIRED_COLUMNS: list[tuple[str, str]] = [
     ("microcurriculo_skills","lineage"),
 ]
 
-# (table, [columns]) UNIQUE constraints required by ON CONFLICT clauses
+# (table, [columns]) UNIQUE constraints checked by verify_constraints
 _REQUIRED_UNIQUE: list[tuple[str, list[str]]] = [
     ("especializaciones",    ["nombre"]),
     ("microcurriculos",      ["document_hash"]),
@@ -111,11 +111,13 @@ def verify_schema(cur) -> list[str]:
     return [k for k in expected_keys if k not in present]
 
 
-def verify_constraints(cur) -> list[str]:
+def verify_constraints(cur) -> list[dict]:
     """
-    Check that the UNIQUE constraints required by ON CONFLICT clauses exist.
-    Returns list of human-readable strings describing missing constraints.
+    Check that the UNIQUE constraints/indexes required exist.
+    Returns list of dicts with keys: table, cols, status, msg.
+    status is one of: 'constraint', 'índice único', 'faltante'.
     """
+    # 1. Formal UNIQUE constraints via information_schema
     cur.execute(
         """
         SELECT tc.table_name,
@@ -131,19 +133,44 @@ def verify_constraints(cur) -> list[str]:
         GROUP BY tc.table_name, tc.constraint_name
         """,
     )
-    found: dict[str, list[list[str]]] = {}
+    constraint_found: dict[str, list[list[str]]] = {}
     for table, cols in cur.fetchall():
-        found.setdefault(table, []).append(list(cols))
+        constraint_found.setdefault(table, []).append(list(cols))
 
-    missing = []
+    # 2. Unique indexes via pg_index (covers CREATE UNIQUE INDEX without constraint)
+    cur.execute(
+        """
+        SELECT t.relname AS table_name,
+               array_agg(a.attname ORDER BY k.ordinality) AS cols
+        FROM pg_index ix
+        JOIN pg_class t  ON t.oid = ix.indrelid
+        JOIN pg_class i  ON i.oid = ix.indexrelid
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ordinality) ON true
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+        WHERE ix.indisunique = true
+          AND ix.indisprimary = false
+          AND n.nspname = 'public'
+          AND t.relname IN ('especializaciones','microcurriculos','microcurriculo_skills')
+        GROUP BY t.relname, ix.indexrelid
+        """,
+    )
+    index_found: dict[str, list[list[str]]] = {}
+    for table, cols in cur.fetchall():
+        index_found.setdefault(table, []).append(list(cols))
+
+    result = []
     for table, required_cols in _REQUIRED_UNIQUE:
         required_sorted = sorted(required_cols)
-        existing = [sorted(c) for c in found.get(table, [])]
-        if required_sorted not in existing:
-            missing.append(
-                f"UNIQUE({', '.join(required_cols)}) en tabla {table!r}"
-            )
-    return missing
+        msg = f"UNIQUE({', '.join(required_cols)}) en tabla {table!r}"
+        if required_sorted in [sorted(c) for c in constraint_found.get(table, [])]:
+            status = "constraint"
+        elif required_sorted in [sorted(c) for c in index_found.get(table, [])]:
+            status = "índice único"
+        else:
+            status = "faltante"
+        result.append({"table": table, "cols": required_cols, "status": status, "msg": msg})
+    return result
 
 
 # ── Text normalization ────────────────────────────────────────────────────────
@@ -1248,18 +1275,15 @@ def _get_conn(db_url: str):
     return psycopg2.connect(db_url)
 
 
-def _find_especializacion(cur, programa: str) -> dict | None:
+def _lookup_especializacion(cur, programa: str) -> list[dict]:
+    """Return all especializaciones whose normalized name matches programa."""
+    prog_norm = _norm(programa)
     cur.execute("SELECT id, nombre FROM especializaciones ORDER BY id")
-    rows = cur.fetchall()
-    prog_n = _norm(programa)
-    for row in rows:
-        if _norm(row[1]) == prog_n:
-            return {"id": row[0], "nombre": row[1]}
-    for row in rows:
-        rn = _norm(row[1])
-        if prog_n in rn or rn in prog_n:
-            return {"id": row[0], "nombre": row[1], "_fuzzy": True}
-    return None
+    result = []
+    for row in cur.fetchall():
+        if _norm(row[1]) == prog_norm:
+            result.append({"id": row[0], "nombre": row[1]})
+    return result
 
 
 _NIVEL_MAP = {
@@ -1270,23 +1294,29 @@ _NIVEL_MAP = {
 }
 
 
-def _upsert_especializacion(cur, programa: str, nivel: str) -> int:
+def _insert_especializacion(cur, programa: str, nivel: str) -> int:
+    """INSERT without ON CONFLICT — caller must have confirmed 0 matches."""
     nivel_display = _NIVEL_MAP.get(nivel.lower(), "Especialización")
     cur.execute(
         """
         INSERT INTO especializaciones (nombre, nivel, estado, modalidad)
         VALUES (%s, %s, 'Activo', 'Virtual')
-        ON CONFLICT (nombre) DO UPDATE SET nombre = EXCLUDED.nombre
         RETURNING id
         """,
         (programa, nivel_display),
     )
-    row = cur.fetchone()
-    return row[0]
+    return cur.fetchone()[0]
 
 
 def _insert_microcurriculo(cur, record: dict, esp_id: int) -> int | None:
-    """Idempotent via ON CONFLICT (document_hash) DO NOTHING."""
+    """Idempotent: SELECT by document_hash first; INSERT only if absent."""
+    cur.execute(
+        "SELECT id FROM microcurriculos WHERE document_hash = %s",
+        (record["document_hash"],),
+    )
+    row = cur.fetchone()
+    if row:
+        return None  # already loaded
     cur.execute(
         """
         INSERT INTO microcurriculos
@@ -1294,7 +1324,6 @@ def _insert_microcurriculo(cur, record: dict, esp_id: int) -> int | None:
              source_document, document_hash, extraction_method, clean_text,
              metadata)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        ON CONFLICT (document_hash) DO NOTHING
         RETURNING id
         """,
         (
@@ -1321,9 +1350,20 @@ def _insert_microcurriculo(cur, record: dict, esp_id: int) -> int | None:
 
 
 def _insert_skills(cur, micro_id: int, record: dict) -> int:
-    """Insert skills for one microcurriculo. Returns count inserted."""
+    """Insert skills, skipping already-present (microcurriculo_id, skill_normalized, tipo_skill) tuples."""
     n = 0
     for s in record["skills"]:
+        cur.execute(
+            """
+            SELECT id FROM microcurriculo_skills
+            WHERE microcurriculo_id = %s
+              AND skill_normalized   = %s
+              AND tipo_skill         = %s
+            """,
+            (micro_id, s["texto"], s["tipo"]),
+        )
+        if cur.fetchone():
+            continue  # already present
         cur.execute(
             """
             INSERT INTO microcurriculo_skills
@@ -1331,8 +1371,6 @@ def _insert_skills(cur, micro_id: int, record: dict) -> int:
                  skill_domain, tipo_skill, confidence_score,
                  source_document, lineage)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (microcurriculo_id, skill_normalized, tipo_skill)
-            DO NOTHING
             """,
             (
                 micro_id,
@@ -1345,8 +1383,7 @@ def _insert_skills(cur, micro_id: int, record: dict) -> int:
                 json.dumps({"evidencia": s["evidencia"]}),
             ),
         )
-        if cur.rowcount:
-            n += 1
+        n += 1
     return n
 
 
@@ -1378,6 +1415,11 @@ def main() -> None:
         metavar="ARCHIVO1,ARCHIVO2",
         help="Nombres de archivo exactos (sin ruta) a omitir, separados por coma"
     )
+    parser.add_argument(
+        "--especializacion-id", dest="especializacion_id", type=int, default=None,
+        metavar="ID",
+        help="Usar este id de especializaciones sin búsqueda (para nombres ambiguos)",
+    )
     parser.add_argument("--comparar-modelos", dest="comparar_modelos", default="",
                         metavar="A,B",
                         help="Comparar dos modelos sobre la muestra (requiere --muestra)")
@@ -1404,7 +1446,44 @@ def main() -> None:
         try:
             with conn.cursor() as cur:
                 missing_cols = verify_schema(cur)
-                missing_constr = verify_constraints(cur)
+                constr_items = verify_constraints(cur)
+
+                # (a) Matching especializaciones for --programa
+                prog_norm = _norm(args.programa)
+                cur.execute("SELECT id, nombre FROM especializaciones ORDER BY id")
+                prog_rows = cur.fetchall()
+                exact_matches = [(r[0], r[1]) for r in prog_rows if r[1] == args.programa]
+                norm_matches  = [(r[0], r[1]) for r in prog_rows
+                                 if _norm(r[1]) == prog_norm and r[1] != args.programa]
+
+                # (b) Duplicate nombre pairs in especializaciones
+                cur.execute("""
+                    SELECT count(*) FROM (
+                        SELECT nombre, count(*) FROM especializaciones
+                        GROUP BY nombre HAVING count(*) > 1
+                    ) sub
+                """)
+                dup_nombres = cur.fetchone()[0]
+
+                # (c) Repeated document_hash in microcurriculos
+                cur.execute("""
+                    SELECT count(*) FROM (
+                        SELECT document_hash, count(*) FROM microcurriculos
+                        GROUP BY document_hash HAVING count(*) > 1
+                    ) sub
+                """)
+                dup_hashes = cur.fetchone()[0]
+
+                # (d) Repeated skill tuples
+                cur.execute("""
+                    SELECT count(*) FROM (
+                        SELECT microcurriculo_id, skill_normalized, tipo_skill, count(*)
+                        FROM microcurriculo_skills
+                        GROUP BY microcurriculo_id, skill_normalized, tipo_skill
+                        HAVING count(*) > 1
+                    ) sub
+                """)
+                dup_skills = cur.fetchone()[0]
         finally:
             conn.close()
 
@@ -1414,22 +1493,37 @@ def main() -> None:
                 print(f"  ✗  {c}")
         else:
             print("\nColumnas: OK — todas presentes.")
-        if missing_constr:
-            print(f"\nRestricciones UNIQUE faltantes ({len(missing_constr)}):")
-            for c in missing_constr:
-                print(f"  ✗  {c}")
+
+        print(f"\nRestricciones UNIQUE ({len(constr_items)}):")
+        for item in constr_items:
+            if item["status"] == "constraint":
+                print(f"  constraint    {item['msg']}")
+            elif item["status"] == "índice único":
+                print(f"  índice único  {item['msg']}")
+            else:
+                print(f"  ✗ faltante    {item['msg']}")
+        faltantes = [c for c in constr_items if c["status"] == "faltante"]
+        if faltantes:
             print("\nMigración sugerida (NO ejecutada):")
-            for item in missing_constr:
-                # Extract table and cols from the string we built
-                m = re.match(
-                    r"UNIQUE\((.+?)\) en tabla '(.+?)'", item
-                )
-                if m:
-                    cols = m.group(1)
-                    tbl  = m.group(2)
-                    print(f"  ALTER TABLE {tbl} ADD UNIQUE ({cols});")
+            for item in faltantes:
+                cols = ", ".join(item["cols"])
+                print(f"  ALTER TABLE {item['table']} ADD UNIQUE ({cols});")
         else:
-            print("Restricciones UNIQUE: OK — todas presentes.")
+            print("Restricciones UNIQUE: OK — todas presentes o cubiertas por índice.")
+
+        print(f"\nEspecializaciones que coinciden con --programa={args.programa!r}:")
+        if exact_matches:
+            for rid, rname in exact_matches:
+                print(f"  id={rid}  exacto: {rname!r}")
+        if norm_matches:
+            for rid, rname in norm_matches:
+                print(f"  id={rid}  normalizado: {rname!r}")
+        if not exact_matches and not norm_matches:
+            print("  (ninguna — se crearía nueva)")
+
+        print(f"\nPares de nombre duplicado en especializaciones: {dup_nombres}")
+        print(f"document_hash repetidos en microcurriculos: {dup_hashes}")
+        print(f"Tuplas (microcurriculo_id, skill_normalized, tipo_skill) repetidas: {dup_skills}")
         return
 
     # 1. Discover files
@@ -1652,10 +1746,10 @@ def main() -> None:
 
     conn = _get_conn(db_url)
     try:
-        # Verify schema + UNIQUE constraints before writing anything
+        # Verify schema (informational, not aborting on constraints)
         with conn.cursor() as cur:
             missing_cols = verify_schema(cur)
-            missing_constr = verify_constraints(cur)
+            constr_items = verify_constraints(cur)
 
         if missing_cols:
             print(f"  ATENCIÓN: columnas faltantes: {missing_cols}")
@@ -1664,46 +1758,57 @@ def main() -> None:
                 conn.close()
                 sys.exit("Cancelado.")
 
-        if missing_constr:
-            print("\n  ERROR: Restricciones UNIQUE faltantes — los ON CONFLICT fallarán:")
-            for c in missing_constr:
-                print(f"    ✗  {c}")
-            print("\n  Migración necesaria (NO ejecutada — aplica tú primero):")
-            for item in missing_constr:
-                m = re.match(r"UNIQUE\((.+?)\) en tabla '(.+?)'", item)
-                if m:
-                    cols, tbl = m.group(1), m.group(2)
-                    print(f"    ALTER TABLE {tbl} ADD UNIQUE ({cols});")
-            conn.close()
-            sys.exit("Abortado: restricciones UNIQUE faltantes.")
+        faltantes = [c for c in constr_items if c["status"] == "faltante"]
+        if faltantes:
+            print("  AVISO: las siguientes restricciones no existen como constraint ni índice único:")
+            for c in faltantes:
+                print(f"    ⚠  {c['msg']}")
+            print("  (El script usa SELECT-before-INSERT — no depende de ON CONFLICT.)")
 
-        # Find or create especializacion
-        with conn.cursor() as cur:
-            existing = _find_especializacion(cur, args.programa)
+        # Resolve especializacion
+        if args.especializacion_id is not None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, nombre FROM especializaciones WHERE id = %s",
+                    (args.especializacion_id,),
+                )
+                row = cur.fetchone()
+            if not row:
+                conn.close()
+                sys.exit(f"ERROR: no existe especializacion con id={args.especializacion_id}")
+            esp_id = row[0]
+            print(f"  Programa (--especializacion-id): id={esp_id}  {row[1]!r}")
+        else:
+            with conn.cursor() as cur:
+                matches = _lookup_especializacion(cur, args.programa)
 
-        if existing:
-            if existing.get("_fuzzy"):
-                print(f"\n  ⚠  Programa similar ya existe:")
-                print(f"     id={existing['id']}  nombre={existing['nombre']!r}")
-                resp = input("  ¿Usar este programa? [s/N]: ").strip().lower()
+            if len(matches) == 0:
+                nivel_display = _NIVEL_MAP.get(args.nivel.lower(), "Especialización")
+                print(f"\n  INSERT propuesto:")
+                print(f"    INSERT INTO especializaciones (nombre, nivel, estado, modalidad)")
+                print(f"    VALUES ({args.programa!r}, {nivel_display!r}, 'Activo', 'Virtual')")
+                resp = input("  ¿Crear nuevo programa? [s/N]: ").strip().lower()
                 if resp not in {"s", "si", "sí", "y", "yes"}:
                     conn.close()
                     sys.exit("Cancelado.")
-            esp_id = existing["id"]
-            print(f"  Programa existente: id={esp_id}  {existing['nombre']!r}")
-        else:
-            nivel_display = _NIVEL_MAP.get(args.nivel.lower(), "Especialización")
-            print(f"\n  INSERT propuesto:")
-            print(f"    INSERT INTO especializaciones (nombre, nivel, estado, modalidad)")
-            print(f"    VALUES ({args.programa!r}, {nivel_display!r}, 'Activo', 'Virtual')")
-            resp = input("  ¿Crear nuevo programa? [s/N]: ").strip().lower()
-            if resp not in {"s", "si", "sí", "y", "yes"}:
+                with conn.cursor() as cur:
+                    esp_id = _insert_especializacion(cur, args.programa, args.nivel)
+                conn.commit()
+                print(f"  Programa creado: id={esp_id}")
+
+            elif len(matches) == 1:
+                esp_id = matches[0]["id"]
+                print(f"  Programa existente: id={esp_id}  {matches[0]['nombre']!r}")
+
+            else:
+                # ≥ 2 matches — ambiguous, require --especializacion-id
+                print(f"\n  ERROR: {len(matches)} filas en especializaciones coinciden con {args.programa!r}:")
+                for m in matches:
+                    print(f"    id={m['id']}  {m['nombre']!r}")
                 conn.close()
-                sys.exit("Cancelado.")
-            with conn.cursor() as cur:
-                esp_id = _upsert_especializacion(cur, args.programa, args.nivel)
-            conn.commit()
-            print(f"  Programa creado: id={esp_id}")
+                sys.exit(
+                    "Abortado: nombre ambiguo. Pasa --especializacion-id <ID> para elegir explícitamente."
+                )
 
         # Single transaction: all microcurriculos + skills
         from api.microcurriculo_filters import es_fila_de_prueba
