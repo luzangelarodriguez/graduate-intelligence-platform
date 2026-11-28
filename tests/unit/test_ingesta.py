@@ -18,6 +18,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.ingesta.ingest_microcurriculos import (
     _norm,
+    _AI_SPLIT_MIN_CHARS,
     split_into_blocks,
     evidence_in_text,
     validate_skills,
@@ -125,6 +126,34 @@ class TestSplitBlocks:
         blocks = split_into_blocks("", "Prog")
         assert len(blocks) == 1
         assert blocks[0]["block_index"] == 0
+
+
+# ── TestSplitBlocksSplitMethod ────────────────────────────────────────────────
+
+class TestSplitBlocksSplitMethod:
+
+    def test_denominacion_header_sets_split_method(self):
+        blocks = split_into_blocks(_CONSOLIDADO_TEXT, "Prog")
+        for b in blocks:
+            assert b["split_method"] == "denominacion", \
+                f"Expected 'denominacion', got {b['split_method']!r}"
+
+    def test_single_header_sets_denominacion_single(self):
+        blocks = split_into_blocks(_INDIVIDUAL_TEXT, "Finanzas")
+        assert blocks[0]["split_method"] == "denominacion_single"
+
+    def test_short_text_no_header_is_single(self):
+        """Short text (<_AI_SPLIT_MIN_CHARS) without header → split_method='single'."""
+        blocks = split_into_blocks("Texto corto sin encabezado.", "Prog")
+        assert blocks[0]["split_method"] == "single"
+        assert blocks[0]["is_consolidado"] is False
+
+    def test_long_text_no_header_needs_ai(self):
+        """Long text (>_AI_SPLIT_MIN_CHARS) without header → split_method='needs_ai'."""
+        long_text = "X" * (_AI_SPLIT_MIN_CHARS + 1)
+        blocks = split_into_blocks(long_text, "Prog")
+        assert len(blocks) == 1
+        assert blocks[0]["split_method"] == "needs_ai"
 
 
 # ── TestEvidenceValidation ─────────────────────────────────────────────────────
@@ -287,6 +316,21 @@ class TestBuildRecord:
         assert "/" not in rec["source_document"]
         assert "\\" not in rec["source_document"]
 
+    def test_split_method_field_present(self):
+        block = _make_block("DENOMINACIÓN\nFoo\nTexto.", idx=0,
+                            is_consolidado=False)
+        block["split_method"] = "denominacion_single"
+        ai = _make_ai("Foo", [])
+        rec = build_record(block, ai, "Prog", "f.docx", "h")
+        assert "split_method" in rec
+        assert rec["split_method"] == "denominacion_single"
+
+    def test_n_sub_blocks_defaults_to_one(self):
+        block = _make_block("DENOMINACIÓN\nFoo\nTexto.", idx=0)
+        ai = _make_ai("Foo", [])
+        rec = build_record(block, ai, "Prog", "f.docx", "h")
+        assert rec["n_sub_blocks"] == 1
+
 
 # ── TestDiscoverFiles ──────────────────────────────────────────────────────────
 
@@ -385,6 +429,15 @@ class TestRegressionExistingPrograms:
         assert filters.es_fila_de_prueba("C:/Users/test/file.docx", None) is True
         assert filters.es_fila_de_prueba("archivo_normal.docx", "Matemáticas") is False
         assert "ILIKE" in filters.SQL_FILTRO_NO_PRUEBA
+
+    def test_verify_constraints_importable(self):
+        """verify_constraints function is importable and returns a list."""
+        from scripts.ingesta.ingest_microcurriculos import verify_constraints
+        # We can't call it without a DB cursor, but we can at least confirm
+        # the function signature by inspecting it.
+        import inspect
+        sig = inspect.signature(verify_constraints)
+        assert len(sig.parameters) == 1  # takes exactly one argument (cur)
 
     def test_load_microcurriculos_not_imported(self):
         """
