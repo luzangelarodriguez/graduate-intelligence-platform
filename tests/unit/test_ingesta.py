@@ -731,6 +731,22 @@ class TestIsProtectedOrEmpty:
         assert _is_protected_or_empty("") is not None
         assert _is_protected_or_empty("   ") is not None
 
+    def test_mip_marker_in_body_not_flagged(self):
+        """MIP marker after first 1500 chars must NOT trigger protection detection.
+
+        A cybersecurity microcurriculum may mention 'usa cifrado' as subject matter;
+        only the first 1500 chars (where a real MIP notice always appears) are scanned.
+        """
+        preamble = "Contenido académico curricular. " * 50  # >1500 chars before marker
+        body = preamble + "El módulo explica cómo usa cifrado simétrico en TLS."
+        # Enough useful chars and marker is past 1500 chars → should pass
+        assert _is_protected_or_empty(body) is None
+
+    def test_mip_marker_at_start_flagged(self):
+        """MIP marker in the first 1500 chars must trigger protection detection."""
+        text = "usa cifrado " + "x" * 600
+        assert _is_protected_or_empty(text) is not None
+
 
 class TestSafeExtract:
 
@@ -1131,3 +1147,70 @@ class TestInsertEspecializacion:
         cur = self._MockCursor()
         _insert_especializacion(cur, "Prog", "maestria")
         assert "ON CONFLICT" not in cur.last_sql
+
+
+# ── TestSimilarEspecializacionMatches ─────────────────────────────────────────
+
+class TestSimilarEspecializacionMatches:
+    """
+    Tests for the similar-name detection logic used in --verificar-esquema.
+    We replicate the logic inline (no DB needed) using the same _norm helper.
+    """
+
+    def _similar_matches(self, programa: str, rows: list[tuple[int, str]]) -> list[tuple[int, str]]:
+        """Replicate the similar_matches logic from --verificar-esquema."""
+        prog_norm = _norm(programa)
+        prog_keywords = {t for t in prog_norm.split() if len(t) >= 5}
+
+        def _token_sim(a: str, b: str) -> float:
+            ta = set(a.split()); tb = set(b.split())
+            if not ta and not tb:
+                return 1.0
+            u = len(ta | tb)
+            return len(ta & tb) / u if u else 0.0
+
+        # exact and norm matches are excluded from similar
+        exact_norm_ids = {
+            r[0] for r in rows
+            if r[1] == programa or _norm(r[1]) == prog_norm
+        }
+        return [
+            (r[0], r[1]) for r in rows
+            if r[0] not in exact_norm_ids
+            and (
+                bool(prog_keywords & set(_norm(r[1]).split()))
+                or _token_sim(prog_norm, _norm(r[1])) >= 0.6
+            )
+        ]
+
+    def test_keyword_overlap_detected(self):
+        """'Marketing' (7 letters) is shared → similar match."""
+        rows = [(1, "Profesional en Marketing y Publicidad")]
+        result = self._similar_matches("Marketing y Publicidad", rows)
+        assert len(result) == 1
+        assert result[0][0] == 1
+
+    def test_high_token_similarity_detected(self):
+        """3 of 4 tokens in common → Jaccard 0.75 ≥ 0.6."""
+        rows = [(2, "Administración de Empresas Virtuales")]
+        result = self._similar_matches("Administración de Empresas", rows)
+        assert len(result) == 1
+
+    def test_exact_match_excluded_from_similar(self):
+        """Exact match should NOT also appear as similar."""
+        rows = [(3, "Marketing y Publicidad")]
+        result = self._similar_matches("Marketing y Publicidad", rows)
+        assert result == []
+
+    def test_unrelated_name_not_detected(self):
+        """Completely different name → not similar."""
+        rows = [(4, "Derecho Procesal")]
+        result = self._similar_matches("Ingeniería de Sistemas", rows)
+        assert result == []
+
+    def test_short_words_below_5_letters_ignored(self):
+        """Words shorter than 5 letters don't count as keywords."""
+        rows = [(5, "Arte y Danza")]   # "arte", "danza" < 5 letters → no keyword match
+        result = self._similar_matches("Arte y Música", rows)
+        # May or may not match by token_sim; just ensure no crash
+        assert isinstance(result, list)

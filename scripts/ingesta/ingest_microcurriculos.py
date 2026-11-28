@@ -586,7 +586,10 @@ def _is_protected_or_empty(text: str) -> str | None:
     """
     if not text or not text.strip():
         return "sin texto extraíble"
-    lower = text.lower()
+    # Only scan the first 1500 chars: a legitimate cybersecurity microcurriculum
+    # may mention encryption concepts in its body, but a MIP notice always
+    # appears at the very top of the extracted text.
+    lower = text[:1500].lower()
     if any(marker in lower for marker in _MIP_MARKERS):
         return _PROTECTED_ERR
     useful = len(re.sub(r'\s+', '', text))
@@ -1456,6 +1459,26 @@ def main() -> None:
                 norm_matches  = [(r[0], r[1]) for r in prog_rows
                                  if _norm(r[1]) == prog_norm and r[1] != args.programa]
 
+                # similar names: keyword overlap (≥5-letter word) or token similarity ≥0.6
+                prog_keywords = {t for t in prog_norm.split() if len(t) >= 5}
+                _exact_norm_ids = {r[0] for r in exact_matches} | {r[0] for r in norm_matches}
+
+                def _token_sim(a: str, b: str) -> float:
+                    ta = set(a.split()); tb = set(b.split())
+                    if not ta and not tb:
+                        return 1.0
+                    u = len(ta | tb)
+                    return len(ta & tb) / u if u else 0.0
+
+                similar_matches = [
+                    (r[0], r[1]) for r in prog_rows
+                    if r[0] not in _exact_norm_ids
+                    and (
+                        bool(prog_keywords & set(_norm(r[1]).split()))
+                        or _token_sim(prog_norm, _norm(r[1])) >= 0.6
+                    )
+                ]
+
                 # (b) Duplicate nombre pairs in especializaciones
                 cur.execute("""
                     SELECT count(*) FROM (
@@ -1518,7 +1541,11 @@ def main() -> None:
         if norm_matches:
             for rid, rname in norm_matches:
                 print(f"  id={rid}  normalizado: {rname!r}")
-        if not exact_matches and not norm_matches:
+        if similar_matches:
+            print(f"  Similares (posible duplicado: revisa antes de crear):")
+            for rid, rname in similar_matches:
+                print(f"    id={rid}  similar: {rname!r}")
+        if not exact_matches and not norm_matches and not similar_matches:
             print("  (ninguna — se crearía nueva)")
 
         print(f"\nPares de nombre duplicado en especializaciones: {dup_nombres}")
