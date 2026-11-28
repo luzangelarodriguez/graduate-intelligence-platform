@@ -162,23 +162,57 @@ def _norm_evidence(text: str) -> str:
     return re.sub(r"[^\w\s]", " ", base)
 
 
-_SHORT_ACRONYM_RE = re.compile(r'^[A-ZÁÉÍÓÚÑÜ0-9]{1,5}$')
+# Proper nouns / branded names that must keep their canonical casing.
+# Key: lowercase form; value: canonical display form.
+_PROPER_NOUN_TOKENS: dict[str, str] = {
+    # Lenguajes / técnica
+    "python": "Python", "r": "R", "sql": "SQL", "nosql": "NoSQL",
+    "tensorflow": "TensorFlow", "keras": "Keras", "pytorch": "PyTorch",
+    "javascript": "JavaScript", "typescript": "TypeScript",
+    "java": "Java", "php": "PHP", "ruby": "Ruby", "scala": "Scala",
+    "kotlin": "Kotlin", "swift": "Swift", "rust": "Rust", "go": "Go",
+    "django": "Django", "flask": "Flask", "fastapi": "FastAPI",
+    "react": "React", "angular": "Angular", "vue": "Vue",
+    "mysql": "MySQL", "postgresql": "PostgreSQL", "mongodb": "MongoDB",
+    "oracle": "Oracle", "hadoop": "Hadoop", "spark": "Spark",
+    "databricks": "Databricks",
+    # Herramientas
+    "excel": "Excel", "word": "Word", "powerpoint": "PowerPoint",
+    "access": "Access", "tableau": "Tableau", "canva": "Canva",
+    "shopify": "Shopify", "woocommerce": "WooCommerce",
+    "salesforce": "Salesforce", "jira": "Jira",
+    "github": "GitHub", "gitlab": "GitLab", "wordpress": "WordPress",
+    "chatgpt": "ChatGPT", "looker": "Looker",
+    "power": "Power",   # preserves "Power BI", "Power Apps"
+    # Metodologías
+    "scrum": "Scrum", "kanban": "Kanban", "lean": "Lean", "agile": "Agile",
+}
 
 
 def normalize_skill_text(text: str) -> str:
     """
-    Normalize a skill display name:
-    - Collapse all whitespace variants including \\xa0 and \\u00ad
-    - If ALL letters are uppercase and it is NOT a short acronym (≤5 alpha chars),
-      convert to title case  (e.g. LIDERAZGO → Liderazgo, SEO → SEO)
+    Normalize a skill display name word-by-word:
+    - Collapse all whitespace variants (\\xa0, \\u00ad, \\u200b)
+    - ALL-CAPS tokens with ≤5 alpha chars → keep as-is (siglas: IA, SEO, SPSS…)
+    - Known proper nouns / branded tools → restore canonical casing (Python, Scrum…)
+    - Everything else → lowercase (toma de decisiones, liderazgo…)
     """
     text = re.sub(r'[\s\xa0\xad\u200b]+', ' ', text).strip()
-    alpha_chars = [c for c in text if c.isalpha()]
-    is_all_caps = bool(alpha_chars) and all(c.isupper() for c in alpha_chars)
-    is_short_acronym = len(alpha_chars) <= 5
-    if is_all_caps and not is_short_acronym:
-        text = text.title()
-    return text
+    result: list[str] = []
+    for word in text.split(' '):
+        alpha_chars = [c for c in word if c.isalpha()]
+        if not alpha_chars:
+            result.append(word)
+            continue
+        is_all_caps_acronym = (
+            all(c.isupper() for c in alpha_chars) and len(alpha_chars) <= 5
+        )
+        if is_all_caps_acronym:
+            result.append(word)                               # sigla: preserve
+        else:
+            w_lower = word.lower()
+            result.append(_PROPER_NOUN_TOKENS.get(w_lower, w_lower))
+    return ' '.join(result)
 
 
 def _resolve_canonical_spellings(records: list[dict]) -> None:
@@ -295,7 +329,7 @@ Formato de las skills:
   - NUNCA inventes información que no esté en el texto
 
 Reglas estrictas:
-  - La "evidencia" DEBE ser una cita literal (≤200 chars) copiada del bloque
+  - La "evidencia" DEBE ser UNA cita literal contigua (≤200 chars) copiada textualmente del bloque, SIN usar "..." para unir fragmentos separados
   - NO dupliques skills (deduplica por nombre normalizado)
   - Excluye palabras puramente administrativas: evaluación, bibliografía,
     metodología docente, horas, créditos, semestre, modalidad
@@ -892,13 +926,23 @@ def call_openai(block_text: str, programa: str, model: str = "gpt-4o-mini") -> d
 
 def evidence_in_text(evidencia: str, block_text: str) -> bool:
     """
-    Return True if the evidence string (normalized) is a substring of
-    the block text (normalized). Tolerates accent and whitespace variation.
+    Return True if the evidence string appears in block_text.
+    Handles ellipsis-joined fragments ("..." or "…"):
+    - Split by "..." / "…", keep only fragments ≥15 chars.
+    - Accept if ALL valid fragments are found (normalized).
+    - Must have ≥1 valid fragment; short-only fragments → reject.
+    Without ellipsis, falls back to substring check on the full evidencia.
     """
     if not evidencia or not evidencia.strip():
         return False
-    ev = _norm_evidence(evidencia.strip())
     tx = _norm_evidence(block_text)
+    if re.search(r'[.]{2,}|\u2026', evidencia):
+        parts = re.split(r'[.]{2,}|\u2026', evidencia)
+        valid_parts = [p.strip() for p in parts if len(p.strip()) >= 15]
+        if not valid_parts:
+            return False
+        return all(_norm_evidence(p) in tx for p in valid_parts)
+    ev = _norm_evidence(evidencia.strip())
     if not ev:
         return False
     return ev in tx
@@ -1410,10 +1454,13 @@ def main() -> None:
                 snippet = b["block_text"][:80].replace("\n", " ").strip()
                 print(f"    [{b['block_index']}] {snippet!r}")
         else:
-            consolidado_flag = (
-                "ai-split" if blocks[0].get("split_method") == "ai"
-                else ("consolidado" if len(blocks) > 1 else "individual")
-            )
+            sm = blocks[0].get("split_method", "single")
+            if sm == "ai":
+                consolidado_flag = "ai-split"
+            elif sm == "denominacion":
+                consolidado_flag = "consolidado"
+            else:
+                consolidado_flag = "individual"
             print(f"  {f.name}  →  {len(blocks)} bloque(s)  [{consolidado_flag}]")
 
     # Print file processing summary

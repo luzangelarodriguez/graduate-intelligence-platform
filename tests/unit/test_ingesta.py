@@ -25,6 +25,7 @@ from scripts.ingesta.ingest_microcurriculos import (
     build_record,
     discover_files,
     normalize_skill_text,
+    _PROPER_NOUN_TOKENS,
     _find_duplicate_subjects,
     _select_sample,
     _extraction_cache_key,
@@ -203,6 +204,38 @@ class TestEvidenceValidation:
         assert evidence_in_text("regresión lineal y logística", text)
 
 
+class TestEvidenceWithEllipsis:
+
+    _TEXT = (
+        "Identificar las principales plataformas de e-commerce a nivel global. "
+        "Aplicar t\u00e9cnicas de SEO y SEM para posicionamiento web."
+    )
+
+    def test_ellipsis_both_fragments_real_accepted(self):
+        ev = "Identificar las principales plataformas...e-commerce a nivel global"
+        assert evidence_in_text(ev, self._TEXT)
+
+    def test_ellipsis_one_fragment_invented_rejected(self):
+        ev = "Identificar las principales plataformas...redes neuronales convolucionales"
+        assert not evidence_in_text(ev, self._TEXT)
+
+    def test_contiguous_citation_accepted(self):
+        ev = "Identificar las principales plataformas de e-commerce a nivel global"
+        assert evidence_in_text(ev, self._TEXT)
+
+    def test_empty_evidence_rejected(self):
+        assert not evidence_in_text("", self._TEXT)
+
+    def test_unicode_ellipsis_handled(self):
+        ev = "Identificar las principales plataformas\u2026e-commerce a nivel global"
+        assert evidence_in_text(ev, self._TEXT)
+
+    def test_short_fragments_only_rejected(self):
+        # Both fragments < 15 chars -> no valid fragments -> rejected
+        ev = "plataformas...global"
+        assert not evidence_in_text(ev, self._TEXT)
+
+
 class TestValidateSkills:
 
     def _block_text(self):
@@ -378,7 +411,21 @@ class TestBuildRecord:
         ])
         rec = build_record(block, ai, "Prog", "f.docx", "h")
         if rec["skills"]:
-            assert rec["skills"][0]["texto"] == "Liderazgo"
+            assert rec["skills"][0]["texto"] == "liderazgo"
+
+
+    def test_casing_variants_produce_one_skill(self):
+        text = "Toma de decisiones estratégicas en la empresa."
+        block = _make_block("DENOMINACIÓN\nFoo\n" + text)
+        ai = _make_ai("Foo", [
+            {"texto": "Toma de Decisiones", "tipo": "transversal",
+             "evidencia": "Toma de decisiones estratégicas"},
+            {"texto": "toma de decisiones", "tipo": "transversal",
+             "evidencia": "Toma de decisiones estratégicas"},
+        ])
+        rec = build_record(block, ai, "Prog", "f.docx", "h")
+        assert len(rec["skills"]) == 1
+        assert rec["skills"][0]["texto"] == "toma de decisiones"
 
 
 # ── TestDiscoverFiles ──────────────────────────────────────────────────────────
@@ -459,30 +506,43 @@ class TestNormalizeSkillText:
         for acr in ("SEO", "SEM", "SPSS", "TIC", "DFI", "IA", "ERP", "SQL"):
             assert normalize_skill_text(acr) == acr, f"Acronym {acr!r} should not change"
 
-    def test_all_caps_long_word_to_title(self):
-        assert normalize_skill_text("LIDERAZGO") == "Liderazgo"
-        assert normalize_skill_text("COMERCIO INTERNACIONAL") == "Comercio Internacional"
-        assert normalize_skill_text("GLOBALIZACIÓN") == "Globalización"
+    def test_all_caps_long_word_to_lower(self):
+        # Non-acronym ALL-CAPS -> lowercase (not title case)
+        assert normalize_skill_text("LIDERAZGO") == "liderazgo"
+        assert normalize_skill_text("COMERCIO INTERNACIONAL") == "comercio internacional"
+        assert normalize_skill_text("GLOBALIZACIÓN") == "globalización"
 
-    def test_mixed_case_unchanged(self):
-        assert normalize_skill_text("Power BI") == "Power BI"
-        assert normalize_skill_text("Liderazgo") == "Liderazgo"
+    def test_mixed_case_lowercased(self):
+        assert normalize_skill_text("Power BI") == "Power BI"  # "power"->dict + "BI" sigla
+        assert normalize_skill_text("Liderazgo") == "liderazgo"  # not in proper noun dict
 
     def test_nbsp_collapsed(self):
         result = normalize_skill_text("Comercio\xa0Exterior")
-        assert result == "Comercio Exterior"
+        assert result == "comercio exterior"
 
     def test_multiple_spaces_collapsed(self):
         result = normalize_skill_text("Negociación   Internacional")
-        assert result == "Negociación Internacional"
+        assert result == "negociación internacional"
 
     def test_five_alpha_chars_preserved(self):
         # Exactly 5 alpha chars → still acronym threshold
         assert normalize_skill_text("RISKY") == "RISKY"
 
     def test_six_alpha_chars_converts(self):
-        # 6 alpha chars → not acronym → title case
+        # 6 alpha chars ALL-CAPS, via dict -> "Python"
         assert normalize_skill_text("PYTHON") == "Python"
+
+    def test_proper_noun_preserved(self):
+        assert normalize_skill_text("python") == "Python"
+        assert normalize_skill_text("scrum") == "Scrum"   # lowercase input → dict
+        assert normalize_skill_text("excel") == "Excel"
+        # "power" via dict keeps "Power"; combined with "BI" sigla
+        assert normalize_skill_text("Power BI") == "Power BI"
+
+    def test_casing_variants_normalize_to_same(self):
+        a = normalize_skill_text("Toma de Decisiones")
+        b = normalize_skill_text("toma de decisiones")
+        assert a == b == "toma de decisiones"
 
 
 # ── TestFindDuplicateSubjects ──────────────────────────────────────────────────
