@@ -45,6 +45,12 @@ from scripts.ingesta.ingest_microcurriculos import (
     _ASIG_STOPWORDS,
     _SYSTEM_PROMPT,
     print_preview,
+    _TIPO_SKILL_MAP,
+    _norm_asig,
+    _match_records,
+    _fetch_micros_for_esp,
+    _fetch_skills_for_micro,
+    _apply_replace,
 )
 
 
@@ -360,7 +366,8 @@ class TestBuildRecord:
         ])
         rec = build_record(block, ai, "Prog", "f.docx", "hash")
         if rec["skills"]:
-            assert rec["skills"][0]["tipo"] == "dominio"
+            # "dominio" is mapped to "tecnica" via _TIPO_SKILL_MAP
+            assert rec["skills"][0]["tipo"] == "tecnica"
 
     def test_document_hash_unique_per_block_index(self):
         block0 = _make_block("text A", idx=0)
@@ -1330,3 +1337,228 @@ class TestHighDiscardPreview:
         print_preview(records, {})
         captured = capsys.readouterr()
         assert ">10 skills descartadas" in captured.out
+
+
+# ── _TIPO_SKILL_MAP + build_record mapping ────────────────────────────────────
+
+class TestTipoSkillMap:
+    def test_transversal_maps_to_skill_transversal(self):
+        assert _TIPO_SKILL_MAP["transversal"] == "skill_transversal"
+
+    def test_dominio_maps_to_tecnica(self):
+        assert _TIPO_SKILL_MAP["dominio"] == "tecnica"
+
+    def test_tecnica_maps_to_tecnica(self):
+        assert _TIPO_SKILL_MAP["tecnica"] == "tecnica"
+
+    def test_herramienta_preserved(self):
+        assert _TIPO_SKILL_MAP["herramienta"] == "herramienta"
+
+    def test_metodologia_preserved(self):
+        assert _TIPO_SKILL_MAP["metodologia"] == "metodologia"
+
+    def test_build_record_maps_dominio_to_tecnica(self):
+        ai = {
+            "asignatura": "Economía",
+            "skills": [
+                {"texto": "análisis económico", "tipo": "dominio",
+                 "evidencia": "análisis económico del sector"},
+            ],
+        }
+        block = {
+            "block_text": "análisis económico del sector en el programa",
+            "block_index": 0,
+        }
+        rec = build_record(block, ai, "Economía", "doc.pdf", "abc123")
+        assert rec["skills"][0]["tipo"] == "tecnica"
+
+    def test_build_record_maps_transversal_to_skill_transversal(self):
+        ai = {
+            "asignatura": "Comunicación",
+            "skills": [
+                {"texto": "trabajo en equipo", "tipo": "transversal",
+                 "evidencia": "trabajo en equipo es fundamental"},
+            ],
+        }
+        block = {
+            "block_text": "trabajo en equipo es fundamental para el programa",
+            "block_index": 0,
+        }
+        rec = build_record(block, ai, "Comunicación", "doc.pdf", "abc123")
+        assert rec["skills"][0]["tipo"] == "skill_transversal"
+
+
+# ── _norm_asig ────────────────────────────────────────────────────────────────
+
+class TestNormAsig:
+    def test_removes_accents(self):
+        assert _norm_asig("Matemáticas") == "matematicas"
+
+    def test_lowercases(self):
+        assert _norm_asig("ATENCIÓN EDUCATIVA") == "atencion educativa"
+
+    def test_collapses_spaces(self):
+        assert _norm_asig("  Algo  Más  ") == "algo mas"
+
+    def test_practice_prof(self):
+        assert _norm_asig("Práctica Profesional") == "practica profesional"
+
+
+# ── _match_records ────────────────────────────────────────────────────────────
+
+def _make_new_rec(asignatura: str) -> dict:
+    return {"asignatura": asignatura, "skills": []}
+
+
+def _make_existing(id_: int, asignatura: str) -> dict:
+    return {
+        "id": id_, "asignatura": asignatura,
+        "semestre": None, "creditos": None,
+        "extraction_method": None, "clean_text": "",
+        "document_hash": "abc", "source_document": "doc.pdf",
+    }
+
+
+class TestMatchRecords:
+    def test_basic_all_matched(self):
+        new = [_make_new_rec("Matemáticas"), _make_new_rec("Física"), _make_new_rec("Química")]
+        existing = [
+            _make_existing(1, "Matemáticas"),
+            _make_existing(2, "Física"),
+            _make_existing(3, "Química"),
+        ]
+        matched, unmatched = _match_records(new, existing)
+        assert len(matched) == 3
+        assert len(unmatched) == 0
+        assert matched[0][1]["id"] == 1
+        assert matched[1][1]["id"] == 2
+
+    def test_duplicate_by_order(self):
+        new = [_make_new_rec("Práctica Profesional"), _make_new_rec("Práctica Profesional")]
+        existing = [
+            _make_existing(10, "Práctica Profesional"),
+            _make_existing(20, "Práctica Profesional"),
+        ]
+        matched, unmatched = _match_records(new, existing)
+        assert len(matched) == 2
+        assert len(unmatched) == 0
+        assert matched[0][1]["id"] == 10
+        assert matched[1][1]["id"] == 20
+
+    def test_unmatched_when_no_existing(self):
+        new = [_make_new_rec("Asignatura Nueva")]
+        matched, unmatched = _match_records(new, [])
+        assert len(matched) == 0
+        assert len(unmatched) == 1
+        assert unmatched[0]["asignatura"] == "Asignatura Nueva"
+
+    def test_partial_duplicate_second_unmatched(self):
+        new = [_make_new_rec("Práctica Profesional"), _make_new_rec("Práctica Profesional")]
+        existing = [_make_existing(10, "Práctica Profesional")]
+        matched, unmatched = _match_records(new, existing)
+        assert len(matched) == 1
+        assert len(unmatched) == 1
+        assert matched[0][1]["id"] == 10
+
+    def test_accent_normalization_matches(self):
+        new = [_make_new_rec("MATEMÁTICAS")]
+        existing = [_make_existing(5, "Matemáticas")]
+        matched, unmatched = _match_records(new, existing)
+        assert len(matched) == 1
+        assert len(unmatched) == 0
+
+
+# ── _apply_replace ────────────────────────────────────────────────────────────
+
+class _FakeCursor:
+    """Minimal mock cursor for _apply_replace tests."""
+    def __init__(self, raise_on_insert=False):
+        self.calls: list[tuple[str, tuple]] = []
+        self._raise_on_insert = raise_on_insert
+        self.rowcount = 2
+        self.description = [("id",)]
+        self._fetch_queue: list = []
+
+    def execute(self, sql: str, params=None):
+        self.calls.append((sql.strip(), params or ()))
+        if self._raise_on_insert and "INSERT INTO microcurriculo_skills" in sql:
+            raise RuntimeError("mock INSERT failure")
+        # For SELECT in _insert_skills: return no rows (not duplicate)
+        self._fetch_queue = []
+
+    def fetchone(self):
+        return None  # no duplicate found → proceed to INSERT
+
+    def fetchall(self):
+        return []
+
+
+class TestApplyReplace:
+    def _make_matched(self):
+        new_rec = {
+            "asignatura": "Matemáticas",
+            "semestre": 1,
+            "creditos": 3,
+            "extraction_method": "ai",
+            "clean_text": "texto nuevo",
+            "skills": [
+                {"texto": "algebra lineal", "tipo": "tecnica",
+                 "evidencia": "algebra lineal aplicada", "source_document": "doc.pdf"},
+            ],
+            "source_document": "doc.pdf",
+        }
+        micro = _make_existing(42, "Matemáticas")
+        micro["extraction_method"] = "legacy"
+        micro["semestre"] = None
+        return [(new_rec, micro)]
+
+    def test_apply_replace_writes_backup(self, tmp_path):
+        import json as _json
+        backup_path = str(tmp_path / "backup.json")
+        cur = _FakeCursor()
+        matched = self._make_matched()
+        old_skills_by_id = {42: [{"skill_normalized": "old skill", "tipo_skill": "tecnica", "confidence_score": 0.9}]}
+        _apply_replace(cur, matched, old_skills_by_id, backup_path)
+        with open(backup_path, encoding="utf-8") as f:
+            data = _json.load(f)
+        assert data["matches"][0]["microcurriculo_id"] == 42
+        assert len(data["matches"][0]["old_skills"]) == 1
+
+    def test_apply_replace_calls_update_delete_insert(self, tmp_path):
+        backup_path = str(tmp_path / "backup.json")
+        cur = _FakeCursor()
+        matched = self._make_matched()
+        old_skills_by_id = {42: []}
+        _apply_replace(cur, matched, old_skills_by_id, backup_path)
+        sql_calls = [c[0] for c in cur.calls]
+        update_idx = next(i for i, s in enumerate(sql_calls) if "UPDATE microcurriculos" in s)
+        delete_idx = next(i for i, s in enumerate(sql_calls) if "DELETE FROM microcurriculo_skills" in s)
+        insert_idx = next(i for i, s in enumerate(sql_calls) if "INSERT INTO microcurriculo_skills" in s)
+        assert update_idx < delete_idx < insert_idx
+
+    def test_apply_replace_no_commit_in_function(self, tmp_path):
+        backup_path = str(tmp_path / "backup.json")
+        cur = _FakeCursor()
+        matched = self._make_matched()
+        _apply_replace(cur, matched, {42: []}, backup_path)
+        assert all("COMMIT" not in s.upper() for s, _ in cur.calls)
+
+    def test_apply_replace_raises_on_insert_failure(self, tmp_path):
+        import pytest as _pytest
+        backup_path = str(tmp_path / "backup.json")
+        cur = _FakeCursor(raise_on_insert=True)
+        matched = self._make_matched()
+        with _pytest.raises(RuntimeError, match="mock INSERT failure"):
+            _apply_replace(cur, matched, {42: []}, backup_path)
+
+    def test_apply_replace_delete_before_insert_no_duplicate(self, tmp_path):
+        """Running replace twice should not accumulate skills (DELETE precedes INSERT)."""
+        backup_path = str(tmp_path / "backup.json")
+        cur = _FakeCursor()
+        matched = self._make_matched()
+        _apply_replace(cur, matched, {42: []}, backup_path)
+        delete_calls = [c for c in cur.calls if "DELETE FROM microcurriculo_skills" in c[0]]
+        insert_calls = [c for c in cur.calls if "INSERT INTO microcurriculo_skills" in c[0]]
+        # Each matched pair must have exactly one DELETE before at least one INSERT
+        assert len(delete_calls) == 1
+        assert len(insert_calls) >= 1

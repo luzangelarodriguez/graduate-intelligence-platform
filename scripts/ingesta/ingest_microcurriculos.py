@@ -1064,6 +1064,14 @@ def validate_skills(
 
 _TIPO_VALID = {"tecnica", "herramienta", "metodologia", "transversal", "dominio"}
 
+_TIPO_SKILL_MAP: dict[str, str] = {
+    "transversal": "skill_transversal",
+    "tecnica":     "tecnica",
+    "dominio":     "tecnica",
+    "herramienta": "herramienta",
+    "metodologia": "metodologia",
+}
+
 _ROMAN_NUMERALS: frozenset[str] = frozenset({
     "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X",
     "XI", "XII", "XIII", "XIV", "XV",
@@ -1126,6 +1134,7 @@ def build_record(
         if not texto:
             continue
         tipo = tipo if tipo in _TIPO_VALID else "dominio"
+        tipo = _TIPO_SKILL_MAP.get(tipo, tipo)
         texto = normalize_skill_text(texto)
         norm_key = _norm(texto)
         if norm_key in seen_norm:
@@ -1445,6 +1454,169 @@ def _insert_skills(cur, micro_id: int, record: dict) -> int:
     return n
 
 
+# ── Reemplazar-skills helpers ─────────────────────────────────────────────────
+
+def _norm_asig(name: str) -> str:
+    """Lowercase, strip accents, collapse spaces — for asignatura matching only."""
+    s = unicodedata.normalize("NFD", name.lower().strip())
+    s = "".join(c for c in s if unicodedata.category(c) != "Mn")
+    return " ".join(s.split())
+
+
+def _fetch_micros_for_esp(cur, esp_id: int) -> list[dict]:
+    cur.execute(
+        """
+        SELECT id, asignatura, semestre, creditos, extraction_method, clean_text,
+               document_hash, source_document
+        FROM microcurriculos
+        WHERE especializacion_id = %s
+        ORDER BY id
+        """,
+        (esp_id,),
+    )
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+def _fetch_skills_for_micro(cur, micro_id: int) -> list[dict]:
+    cur.execute(
+        """
+        SELECT skill_normalized, tipo_skill, confidence_score
+        FROM microcurriculo_skills
+        WHERE microcurriculo_id = %s
+        ORDER BY skill_normalized
+        """,
+        (micro_id,),
+    )
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+def _match_records(
+    new_records: list[dict],
+    existing_micros: list[dict],
+) -> tuple[list[tuple[dict, dict]], list[dict]]:
+    """
+    Match new records to existing microcurriculos by normalized asignatura name.
+    Duplicates resolved by order of appearance (sorted by id on the existing side).
+    Returns (matched, unmatched_new).
+    """
+    from collections import defaultdict as _dd
+    existing_by_norm: dict[str, list[dict]] = _dd(list)
+    for m in existing_micros:
+        existing_by_norm[_norm_asig(m["asignatura"])].append(m)
+    usage: dict[str, int] = _dd(int)
+    matched: list[tuple[dict, dict]] = []
+    unmatched: list[dict] = []
+    for rec in new_records:
+        key = _norm_asig(rec["asignatura"])
+        candidates = existing_by_norm.get(key, [])
+        idx = usage[key]
+        if idx < len(candidates):
+            matched.append((rec, candidates[idx]))
+            usage[key] += 1
+        else:
+            unmatched.append(rec)
+    return matched, unmatched
+
+
+def _print_replace_preview(
+    matched: list[tuple[dict, dict]],
+    unmatched: list[dict],
+    old_skills_by_id: dict[int, list[dict]],
+) -> None:
+    print("\n── Reemplazo de skills — vista previa ──────────────────────────────")
+    print(f"  Emparejadas: {len(matched)}  |  Sin emparejar: {len(unmatched)}")
+    for new_rec, micro in matched:
+        old_skills = old_skills_by_id.get(micro["id"], [])
+        new_skills = new_rec["skills"]
+        old_set = {s["skill_normalized"] for s in old_skills}
+        new_set = {s["texto"] for s in new_skills}
+        lost = sorted(old_set - new_set)
+        gained = sorted(new_set - old_set)
+        print(f"\n  {new_rec['asignatura']}  (micro_id={micro['id']})")
+        for field, old_val, new_val in [
+            ("semestre",          micro.get("semestre"),          new_rec.get("semestre")),
+            ("creditos",          micro.get("creditos"),          new_rec.get("creditos")),
+            ("extraction_method", micro.get("extraction_method"), new_rec.get("extraction_method")),
+        ]:
+            if old_val != new_val:
+                print(f"    {field}: {old_val!r} → {new_val!r}")
+        if not (micro.get("clean_text") or "").strip():
+            print(f"    clean_text: vacío → se llenaría ({len(new_rec.get('clean_text', ''))} chars)")
+        print(
+            f"    skills: {len(old_skills)} viejas → {len(new_skills)} nuevas  "
+            f"(pierden {len(lost)}, ganan {len(gained)})"
+        )
+        if lost:
+            print(f"    se perderían: {', '.join(lost[:8])}" + (" …" if len(lost) > 8 else ""))
+        if gained:
+            print(f"    se ganarían:  {', '.join(gained[:8])}" + (" …" if len(gained) > 8 else ""))
+    if unmatched:
+        print("\n  ── Sin emparejar (NO se insertarán) ─────────────────────────────")
+        for rec in unmatched:
+            print(f"    ✗ {rec['asignatura']}")
+
+
+def _apply_replace(
+    cur,
+    matched: list[tuple[dict, dict]],
+    old_skills_by_id: dict[int, list[dict]],
+    backup_path: str,
+) -> tuple[int, int, int]:
+    """Write backup JSON then UPDATE + DELETE + INSERT in a single cursor transaction."""
+    backup = {
+        "timestamp": datetime.datetime.utcnow().isoformat(),
+        "matches": [
+            {
+                "microcurriculo_id": micro["id"],
+                "asignatura": micro["asignatura"],
+                "old_microcurriculo": {k: v for k, v in micro.items() if k != "clean_text"},
+                "old_skills": old_skills_by_id.get(micro["id"], []),
+            }
+            for _, micro in matched
+        ],
+    }
+    with open(backup_path, "w", encoding="utf-8") as f:
+        json.dump(backup, f, ensure_ascii=False, indent=2, default=str)
+    print(f"  Respaldo escrito en: {backup_path}")
+
+    n_updated = 0
+    n_deleted = 0
+    n_inserted = 0
+    for new_rec, micro in matched:
+        cur.execute(
+            """
+            UPDATE microcurriculos SET
+                semestre          = %s,
+                creditos          = %s,
+                extraction_method = %s,
+                clean_text        = CASE
+                    WHEN (clean_text IS NULL OR clean_text = '') THEN %s
+                    ELSE clean_text
+                END
+            WHERE id = %s
+            """,
+            (
+                new_rec.get("semestre"),
+                new_rec.get("creditos"),
+                new_rec.get("extraction_method"),
+                new_rec.get("clean_text", ""),
+                micro["id"],
+            ),
+        )
+        n_updated += 1
+        cur.execute(
+            "DELETE FROM microcurriculo_skills WHERE microcurriculo_id = %s",
+            (micro["id"],),
+        )
+        n_deleted += cur.rowcount if hasattr(cur, "rowcount") and cur.rowcount >= 0 else len(
+            old_skills_by_id.get(micro["id"], [])
+        )
+        n_inserted += _insert_skills(cur, micro["id"], new_rec)
+    return n_updated, n_deleted, n_inserted
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main() -> None:
@@ -1477,6 +1649,14 @@ def main() -> None:
         "--especializacion-id", dest="especializacion_id", type=int, default=None,
         metavar="ID",
         help="Usar este id de especializaciones sin búsqueda (para nombres ambiguos)",
+    )
+    parser.add_argument(
+        "--reemplazar-skills", dest="reemplazar_skills", action="store_true",
+        help=(
+            "Reemplazar skills de microcurriculos existentes en lugar de insertar nuevos. "
+            "Requiere --especializacion-id. Dry-run por defecto; pasa --apply y escribe "
+            "CARGAR para confirmar. Nunca borra filas de microcurriculos ni toca embeddings."
+        ),
     )
     parser.add_argument("--comparar-modelos", dest="comparar_modelos", default="",
                         metavar="A,B",
@@ -1788,6 +1968,51 @@ def main() -> None:
 
     # Resolve canonical spellings across all records before preview
     _resolve_canonical_spellings(records)
+
+    # ── --reemplazar-skills branch ────────────────────────────────────────────
+    if args.reemplazar_skills:
+        if not args.especializacion_id:
+            sys.exit("ERROR: --reemplazar-skills requiere --especializacion-id")
+        db_url = os.environ.get("DATABASE_URL") or getpass.getpass(
+            "  DATABASE_URL (postgres://user:pass@host/db): "
+        )
+        if not db_url:
+            sys.exit("ERROR: DATABASE_URL vacío.")
+        conn = _get_conn(db_url)
+        try:
+            with conn.cursor() as cur:
+                existing = _fetch_micros_for_esp(cur, args.especializacion_id)
+                matched, unmatched = _match_records(records, existing)
+                old_skills_by_id = {
+                    m["id"]: _fetch_skills_for_micro(cur, m["id"])
+                    for _, m in matched
+                }
+                _print_replace_preview(matched, unmatched, old_skills_by_id)
+                if args.apply:
+                    confirm = input("\nEscribe CARGAR para confirmar: ").strip()
+                    if confirm != "CARGAR":
+                        sys.exit("Abortado (no se escribió CARGAR).")
+                    import pathlib as _pathlib
+                    backup_path = str(
+                        _pathlib.Path("outputs")
+                        / f"replace_backup_{args.especializacion_id}_{datetime.date.today()}.json"
+                    )
+                    _pathlib.Path("outputs").mkdir(exist_ok=True)
+                    n_u, n_d, n_i = _apply_replace(cur, matched, old_skills_by_id, backup_path)
+                    conn.commit()
+                    print(
+                        f"\n  ✓ {n_u} microcurriculos actualizados, "
+                        f"{n_d} skills eliminadas, {n_i} skills insertadas"
+                    )
+                else:
+                    print("\n(dry-run — pasa --apply y escribe CARGAR para aplicar)")
+        except Exception as exc:
+            conn.rollback()
+            conn.close()
+            sys.exit(f"\n  ERROR — rolled back: {exc}")
+        finally:
+            conn.close()
+        return
 
     # 5. Dry-run preview
     print("\n[5/5] Generando vista previa …")
