@@ -862,7 +862,7 @@ _CACHE_FILE = OUTPUTS_DIR / "ingesta_cache.json"
 
 def _extraction_cache_key(text: str, model: str) -> str:
     """Cache key for extraction calls: includes prompt version and model name."""
-    return f"{_SYSTEM_PROMPT_HASH}:{model}:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return f"{_CACHE_VERSION}:{_SYSTEM_PROMPT_HASH}:{model}:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _split_cache_key(text_sample: str, model: str) -> str:
@@ -898,6 +898,14 @@ _EMPTY: dict = {
     "contenidos": [], "competencias": [], "skills": [],
 }
 
+_CACHE_VERSION = "v2"
+
+
+def _empty_result() -> dict:
+    """Return a fresh deep copy of _EMPTY — never mutate the template."""
+    import copy as _copy
+    return _copy.deepcopy(_EMPTY)
+
 
 def _chunk_text(text: str) -> list[str]:
     """Split long text into overlapping chunks for multi-call extraction."""
@@ -916,7 +924,7 @@ def _chunk_text(text: str) -> list[str]:
 
 def _merge_openai_results(sub_results: list[dict]) -> dict:
     """Merge multiple sub-block extraction results into one record."""
-    merged = dict(_EMPTY)
+    merged = _empty_result()
     # First sub-block provides header metadata
     if sub_results:
         first = sub_results[0]
@@ -963,7 +971,7 @@ def _call_openai_single(
     """Single OpenAI call, no caching (caching is at the top-level call_openai)."""
     api_key = os.environ.get("OPENAI_API_KEY", "")
     if not api_key:
-        return dict(_EMPTY)
+        return _empty_result()
     try:
         import openai  # type: ignore
         client = openai.OpenAI(api_key=api_key)
@@ -981,7 +989,7 @@ def _call_openai_single(
         return json.loads(resp.choices[0].message.content or "{}")
     except Exception as exc:
         print(f"  WARN: OpenAI error — {exc}")
-        return dict(_EMPTY)
+        return _empty_result()
 
 
 def call_openai(block_text: str, programa: str, model: str = "gpt-4o-mini") -> dict:
@@ -998,7 +1006,7 @@ def call_openai(block_text: str, programa: str, model: str = "gpt-4o-mini") -> d
     api_key = os.environ.get("OPENAI_API_KEY", "")
     if not api_key:
         print("  WARN: OPENAI_API_KEY no configurada — devolviendo registro vacío")
-        return dict(_EMPTY)
+        return _empty_result()
 
     chunks = _chunk_text(block_text)
     if len(chunks) == 1:
@@ -1466,10 +1474,9 @@ def _norm_asig(name: str) -> str:
 def _fetch_micros_for_esp(cur, esp_id: int) -> list[dict]:
     cur.execute(
         """
-        SELECT id, asignatura, semestre, creditos, extraction_method, clean_text,
-               document_hash, source_document
+        SELECT *
         FROM microcurriculos
-        WHERE especializacion_id = %s
+        WHERE specialization_id = %s
         ORDER BY id
         """,
         (esp_id,),
@@ -1481,7 +1488,7 @@ def _fetch_micros_for_esp(cur, esp_id: int) -> list[dict]:
 def _fetch_skills_for_micro(cur, micro_id: int) -> list[dict]:
     cur.execute(
         """
-        SELECT skill_normalized, tipo_skill, confidence_score
+        SELECT *
         FROM microcurriculo_skills
         WHERE microcurriculo_id = %s
         ORDER BY skill_normalized
@@ -1495,11 +1502,12 @@ def _fetch_skills_for_micro(cur, micro_id: int) -> list[dict]:
 def _match_records(
     new_records: list[dict],
     existing_micros: list[dict],
-) -> tuple[list[tuple[dict, dict]], list[dict]]:
+) -> tuple[list[tuple[dict, dict]], list[dict], list[dict]]:
     """
     Match new records to existing microcurriculos by normalized asignatura name.
     Duplicates resolved by order of appearance (sorted by id on the existing side).
-    Returns (matched, unmatched_new).
+    Returns (matched, unmatched_new, conserved_existing).
+    conserved_existing: existing rows that no new record matched — their skills are untouched.
     """
     from collections import defaultdict as _dd
     existing_by_norm: dict[str, list[dict]] = _dd(list)
@@ -1517,13 +1525,16 @@ def _match_records(
             usage[key] += 1
         else:
             unmatched.append(rec)
-    return matched, unmatched
+    matched_micro_ids = {micro["id"] for _, micro in matched}
+    conserved = [m for m in existing_micros if m["id"] not in matched_micro_ids]
+    return matched, unmatched, conserved
 
 
 def _print_replace_preview(
     matched: list[tuple[dict, dict]],
     unmatched: list[dict],
     old_skills_by_id: dict[int, list[dict]],
+    conserved: list[dict] | None = None,
 ) -> None:
     print("\n── Reemplazo de skills — vista previa ──────────────────────────────")
     print(f"  Emparejadas: {len(matched)}  |  Sin emparejar: {len(unmatched)}")
@@ -1540,7 +1551,9 @@ def _print_replace_preview(
             ("creditos",          micro.get("creditos"),          new_rec.get("creditos")),
             ("extraction_method", micro.get("extraction_method"), new_rec.get("extraction_method")),
         ]:
-            if old_val != new_val:
+            if new_val is None:
+                pass  # COALESCE will keep existing — no change
+            elif old_val != new_val:
                 print(f"    {field}: {old_val!r} → {new_val!r}")
         if not (micro.get("clean_text") or "").strip():
             print(f"    clean_text: vacío → se llenaría ({len(new_rec.get('clean_text', ''))} chars)")
@@ -1556,6 +1569,10 @@ def _print_replace_preview(
         print("\n  ── Sin emparejar (NO se insertarán) ─────────────────────────────")
         for rec in unmatched:
             print(f"    ✗ {rec['asignatura']}")
+    if conserved:
+        print("\n  ── Existentes NO tocados (conservan sus skills) ──────────────")
+        for m in conserved:
+            print(f"    = {m['asignatura']}  (micro_id={m['id']})")
 
 
 def _apply_replace(
@@ -1577,9 +1594,10 @@ def _apply_replace(
             for _, micro in matched
         ],
     }
+    print(f"  Respaldo: {backup_path}")
     with open(backup_path, "w", encoding="utf-8") as f:
         json.dump(backup, f, ensure_ascii=False, indent=2, default=str)
-    print(f"  Respaldo escrito en: {backup_path}")
+    print(f"  Respaldo escrito.")
 
     n_updated = 0
     n_deleted = 0
@@ -1588,9 +1606,9 @@ def _apply_replace(
         cur.execute(
             """
             UPDATE microcurriculos SET
-                semestre          = %s,
-                creditos          = %s,
-                extraction_method = %s,
+                semestre          = COALESCE(%s, semestre),
+                creditos          = COALESCE(%s, creditos),
+                extraction_method = COALESCE(%s, extraction_method),
                 clean_text        = CASE
                     WHEN (clean_text IS NULL OR clean_text = '') THEN %s
                     ELSE clean_text
@@ -1982,12 +2000,12 @@ def main() -> None:
         try:
             with conn.cursor() as cur:
                 existing = _fetch_micros_for_esp(cur, args.especializacion_id)
-                matched, unmatched = _match_records(records, existing)
+                matched, unmatched, conserved = _match_records(records, existing)
                 old_skills_by_id = {
                     m["id"]: _fetch_skills_for_micro(cur, m["id"])
                     for _, m in matched
                 }
-                _print_replace_preview(matched, unmatched, old_skills_by_id)
+                _print_replace_preview(matched, unmatched, old_skills_by_id, conserved)
                 if args.apply:
                     confirm = input("\nEscribe CARGAR para confirmar: ").strip()
                     if confirm != "CARGAR":

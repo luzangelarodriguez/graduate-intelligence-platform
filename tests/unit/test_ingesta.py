@@ -51,6 +51,10 @@ from scripts.ingesta.ingest_microcurriculos import (
     _fetch_micros_for_esp,
     _fetch_skills_for_micro,
     _apply_replace,
+    _empty_result,
+    _EMPTY,
+    _CACHE_VERSION,
+    _extraction_cache_key,
 )
 
 
@@ -705,7 +709,8 @@ class TestCacheKey:
 
     def test_prompt_hash_embedded_in_key(self):
         key = _extraction_cache_key("any text", "gpt-4o-mini")
-        assert key.startswith(_SYSTEM_PROMPT_HASH)
+        # Key format is now: {_CACHE_VERSION}:{_SYSTEM_PROMPT_HASH}:{model}:{sha256}
+        assert _SYSTEM_PROMPT_HASH in key
 
     def test_split_key_different_model(self):
         k1 = _split_cache_key("sample text", "gpt-4o-mini")
@@ -1427,9 +1432,10 @@ class TestMatchRecords:
             _make_existing(2, "Física"),
             _make_existing(3, "Química"),
         ]
-        matched, unmatched = _match_records(new, existing)
+        matched, unmatched, conserved = _match_records(new, existing)
         assert len(matched) == 3
         assert len(unmatched) == 0
+        assert len(conserved) == 0
         assert matched[0][1]["id"] == 1
         assert matched[1][1]["id"] == 2
 
@@ -1439,15 +1445,16 @@ class TestMatchRecords:
             _make_existing(10, "Práctica Profesional"),
             _make_existing(20, "Práctica Profesional"),
         ]
-        matched, unmatched = _match_records(new, existing)
+        matched, unmatched, conserved = _match_records(new, existing)
         assert len(matched) == 2
         assert len(unmatched) == 0
+        assert len(conserved) == 0
         assert matched[0][1]["id"] == 10
         assert matched[1][1]["id"] == 20
 
     def test_unmatched_when_no_existing(self):
         new = [_make_new_rec("Asignatura Nueva")]
-        matched, unmatched = _match_records(new, [])
+        matched, unmatched, conserved = _match_records(new, [])
         assert len(matched) == 0
         assert len(unmatched) == 1
         assert unmatched[0]["asignatura"] == "Asignatura Nueva"
@@ -1455,7 +1462,7 @@ class TestMatchRecords:
     def test_partial_duplicate_second_unmatched(self):
         new = [_make_new_rec("Práctica Profesional"), _make_new_rec("Práctica Profesional")]
         existing = [_make_existing(10, "Práctica Profesional")]
-        matched, unmatched = _match_records(new, existing)
+        matched, unmatched, conserved = _match_records(new, existing)
         assert len(matched) == 1
         assert len(unmatched) == 1
         assert matched[0][1]["id"] == 10
@@ -1463,9 +1470,30 @@ class TestMatchRecords:
     def test_accent_normalization_matches(self):
         new = [_make_new_rec("MATEMÁTICAS")]
         existing = [_make_existing(5, "Matemáticas")]
-        matched, unmatched = _match_records(new, existing)
+        matched, unmatched, conserved = _match_records(new, existing)
         assert len(matched) == 1
         assert len(unmatched) == 0
+
+    def test_conserved_existing(self):
+        """Existing rows not matched by any new record are returned as conserved."""
+        new = [_make_new_rec("Matemáticas"), _make_new_rec("Física")]
+        existing = [
+            _make_existing(1, "Matemáticas"),
+            _make_existing(2, "Física"),
+            _make_existing(3, "Química"),
+        ]
+        matched, unmatched, conserved = _match_records(new, existing)
+        assert len(matched) == 2
+        assert len(unmatched) == 0
+        assert len(conserved) == 1
+        assert conserved[0]["id"] == 3
+
+    def test_conserved_all_when_no_new(self):
+        new = []
+        existing = [_make_existing(1, "Matemáticas"), _make_existing(2, "Física")]
+        matched, unmatched, conserved = _match_records(new, existing)
+        assert len(matched) == 0
+        assert len(conserved) == 2
 
 
 # ── _apply_replace ────────────────────────────────────────────────────────────
@@ -1562,3 +1590,102 @@ class TestApplyReplace:
         # Each matched pair must have exactly one DELETE before at least one INSERT
         assert len(delete_calls) == 1
         assert len(insert_calls) >= 1
+
+
+# ── Fix 1: SQL uses specialization_id not especializacion_id ──────────────────
+
+import inspect as _inspect
+
+
+class TestSqlColumnName:
+    def test_fetch_micros_uses_specialization_id(self):
+        src = _inspect.getsource(_fetch_micros_for_esp)
+        assert "especializacion_id" not in src, (
+            "_fetch_micros_for_esp still uses 'especializacion_id' in SQL"
+        )
+        assert "specialization_id" in src
+
+    def test_apply_replace_no_especializacion_id_in_sql(self):
+        src = _inspect.getsource(_apply_replace)
+        assert "especializacion_id" not in src
+
+
+# ── Fix 2: _empty_result deepcopy + _EMPTY immutability ───────────────────────
+
+class TestEmptyResult:
+    def test_returns_independent_copies(self):
+        a = _empty_result()
+        b = _empty_result()
+        a["skills"].append({"texto": "x"})
+        assert b["skills"] == [], "b's skills should be independent of a's"
+        assert _EMPTY["skills"] == [], "_EMPTY template must not be mutated"
+
+    def test_empty_result_has_all_keys(self):
+        r = _empty_result()
+        for key in _EMPTY:
+            assert key in r
+
+    def test_cache_version_prefix_in_extraction_key(self):
+        key = _extraction_cache_key("hello", "gpt-4o-mini")
+        assert key.startswith(_CACHE_VERSION + ":"), (
+            f"Cache key {key!r} must start with _CACHE_VERSION={_CACHE_VERSION!r}"
+        )
+
+    def test_two_cache_keys_differ_by_text(self):
+        k1 = _extraction_cache_key("text A", "gpt-4o-mini")
+        k2 = _extraction_cache_key("text B", "gpt-4o-mini")
+        assert k1 != k2
+
+
+# ── Fix 4: Backup contains all skill columns ──────────────────────────────────
+
+class TestApplyReplaceBackupColumns:
+    def _make_matched_with_skills(self):
+        new_rec = {
+            "asignatura": "Matemáticas", "semestre": 2, "creditos": 3,
+            "extraction_method": "gpt-4o-mini", "clean_text": "texto",
+            "source_document": "doc.pdf",
+            "skills": [{"texto": "cálculo", "tipo": "tecnica", "evidencia": "ev", "confianza": 0.9}],
+        }
+        micro = _make_existing(42, "Matemáticas")
+        micro["extraction_method"] = None
+        micro["clean_text"] = ""
+        return [(new_rec, micro)]
+
+    def test_backup_contains_all_skill_columns(self, tmp_path):
+        import json as _json
+        backup_path = str(tmp_path / "backup.json")
+
+        # Build a fake cursor that returns full skill rows via description
+        class _FullCursor(_FakeCursor):
+            def __init__(self):
+                super().__init__()
+                # Override the instance attribute set by parent with a plain list
+                # (parent sets self.description = [...]; we just reassign it)
+                object.__setattr__(self, "description", [
+                    ("id",), ("microcurriculo_id",), ("skill_original",),
+                    ("skill_normalized",), ("skill_domain",), ("tipo_skill",),
+                    ("confidence_score",), ("source_document",), ("lineage",),
+                    ("created_at",),
+                ])
+
+        full_skill = {
+            "id": 1, "microcurriculo_id": 42, "skill_original": "Cálculo",
+            "skill_normalized": "calculo", "skill_domain": "matematica",
+            "tipo_skill": "tecnica", "confidence_score": 0.9,
+            "source_document": "doc.pdf", "lineage": "block:0", "created_at": "2026-01-01",
+        }
+        matched = self._make_matched_with_skills()
+        old_skills_by_id = {42: [full_skill]}
+
+        cur = _FullCursor()
+        _apply_replace(cur, matched, old_skills_by_id, backup_path)
+
+        with open(backup_path, encoding="utf-8") as f:
+            backup = _json.load(f)
+
+        skill_in_backup = backup["matches"][0]["old_skills"][0]
+        for col in ("skill_normalized", "tipo_skill", "confidence_score",
+                    "skill_original", "skill_domain", "source_document",
+                    "lineage", "created_at"):
+            assert col in skill_in_backup, f"column {col!r} missing from backup"
