@@ -32,6 +32,9 @@ from scripts.ingesta.ingest_microcurriculos import (
     _split_cache_key,
     _SYSTEM_PROMPT_HASH,
     _safe_extract,
+    _is_protected_or_empty,
+    _PROTECTED_ERR,
+    _MIN_USEFUL_CHARS,
 )
 
 
@@ -698,6 +701,31 @@ class TestCacheKey:
 
 
 # ── TestSafeExtract ────────────────────────────────────────────────────────────
+class TestIsProtectedOrEmpty:
+
+    def test_mip_notice_detected(self):
+        text = "This document uses Microsoft Information Protection. Contact admin."
+        assert _is_protected_or_empty(text) is not None
+        assert "cifrado" in _is_protected_or_empty(text).lower()
+
+    def test_usa_cifrado_detected(self):
+        text = "Este documento usa cifrado de Microsoft para proteger el contenido."
+        assert _is_protected_or_empty(text) is not None
+
+    def test_short_text_rejected(self):
+        # 300 non-whitespace chars — below _MIN_USEFUL_CHARS threshold
+        text = "a" * 300
+        assert _is_protected_or_empty(text) is not None
+
+    def test_valid_text_accepted(self):
+        # Well above 500 non-whitespace chars
+        text = ("Contenido académico con múltiples temas curriculares. " * 20)
+        assert _is_protected_or_empty(text) is None
+
+    def test_empty_text_rejected(self):
+        assert _is_protected_or_empty("") is not None
+        assert _is_protected_or_empty("   ") is not None
+
 
 class TestSafeExtract:
 
@@ -708,7 +736,13 @@ class TestSafeExtract:
             pytest.skip("python-docx not installed")
         doc_path = tmp_path / "valid.docx"
         doc = Document()
-        doc.add_paragraph("Curso de Comercio Internacional")
+        # Need > _MIN_USEFUL_CHARS non-whitespace chars
+        doc.add_paragraph("Curso de Comercio Internacional.")
+        for _ in range(15):
+            doc.add_paragraph(
+                "Contenido académico con temas de comercio, negociación "
+                "internacional y gestión de exportaciones e importaciones."
+            )
         doc.save(str(doc_path))
         text, fallback, err = _safe_extract(doc_path, tmp_path)
         assert text is not None
@@ -746,6 +780,48 @@ class TestSafeExtract:
         bad_pdf.write_bytes(b"")
         text, fallback, err = _safe_extract(bad_pdf, tmp_path)
         assert fallback is None
+
+    def test_valid_docx_with_mip_text_fails(self, tmp_path):
+        """Docx that opens but contains MIP notice -> treated as failed."""
+        try:
+            from docx import Document
+        except ImportError:
+            pytest.skip("python-docx not installed")
+        doc_path = tmp_path / "mip.docx"
+        doc = Document()
+        doc.add_paragraph(
+            "This document uses Microsoft Information Protection. "
+            "Contact your administrator to request access."
+        )
+        doc.save(str(doc_path))
+        text, fallback, err = _safe_extract(doc_path, tmp_path)
+        assert text is None
+        assert fallback is None
+        assert err is not None
+        assert "cifrado" in err.lower()
+
+    def test_valid_docx_with_short_text_fails(self, tmp_path):
+        """Docx with <_MIN_USEFUL_CHARS useful chars -> treated as failed."""
+        try:
+            from docx import Document
+        except ImportError:
+            pytest.skip("python-docx not installed")
+        doc_path = tmp_path / "short.docx"
+        doc = Document()
+        doc.add_paragraph("Texto muy corto.")
+        doc.save(str(doc_path))
+        text, fallback, err = _safe_extract(doc_path, tmp_path)
+        assert text is None
+        assert err is not None
+
+    def test_ole2_error_message_mentions_cifrado_or_doc_antiguo(self, tmp_path):
+        """OLE2 header .docx -> error says 'cifrado' or 'doc antiguo'."""
+        bad_docx = tmp_path / "ole2.docx"
+        bad_docx.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 100)
+        text, fallback, err = _safe_extract(bad_docx, tmp_path)
+        assert text is None
+        assert err is not None
+        assert "cifrado" in err.lower() or "doc antiguo" in err.lower()
 
 
 # ── TestRegressionExistingPrograms ─────────────────────────────────────────────

@@ -534,6 +534,53 @@ def _extract_pdf(path: Path) -> str:
         return ""
 
 
+# Markers that indicate a Microsoft Information Protection (MIP) notice
+# instead of real document content.
+_MIP_MARKERS: frozenset[str] = frozenset({
+    "microsoft information protection",
+    "usa cifrado",
+    "sensitivity label",
+    "etiqueta de confidencialidad",
+})
+_PROTECTED_ERR = (
+    "documento cifrado/protegido (etiqueta de confidencialidad): "
+    "pedir versión sin protección"
+)
+_MIN_USEFUL_CHARS: int = 500   # non-whitespace chars below which text is rejected
+
+
+def _is_protected_or_empty(text: str) -> str | None:
+    """
+    Return an error reason string if the extracted text looks invalid:
+    - MIP/encryption notice → _PROTECTED_ERR
+    - Fewer than _MIN_USEFUL_CHARS non-whitespace chars → _PROTECTED_ERR with count
+    - Empty / blank → "sin texto extraíble"
+    Returns None if the text looks like valid content.
+    """
+    if not text or not text.strip():
+        return "sin texto extraíble"
+    lower = text.lower()
+    if any(marker in lower for marker in _MIP_MARKERS):
+        return _PROTECTED_ERR
+    useful = len(re.sub(r'\s+', '', text))
+    if useful < _MIN_USEFUL_CHARS:
+        return f"{_PROTECTED_ERR} — solo {useful} chars útiles extraídos"
+    return None
+
+
+def _classify_docx_error(path: Path, exc: BaseException) -> str:
+    """Human-readable label for a failed .docx open.
+    OLE2 magic bytes (D0 CF 11 E0) → identifies as encrypted or old .doc format.
+    """
+    try:
+        header = path.read_bytes()[:4]
+        if header == b'\xd0\xcf\x11\xe0':
+            return "archivo cifrado o .doc antiguo (formato OLE2 con extensión .docx)"
+    except OSError:
+        pass
+    return str(exc)[:300]
+
+
 def _safe_extract(
     path: Path,
     carpeta: Path,
@@ -541,13 +588,22 @@ def _safe_extract(
     """
     Extract text with PDF fallback for unreadable .docx files.
     Returns (text, fallback_pdf_name, error_message).
-    text=None means total failure (both docx and pdf failed or produced no text).
+    text=None means total failure.
+    Also fails if extracted text looks like a protection/encryption notice
+    or is too short to be a real microcurriculum.
     """
     try:
         text = extract_text_from_file(path)
+        reason = _is_protected_or_empty(text)
+        if reason:
+            return None, None, reason
         return text, None, None
     except BaseException as exc:  # pyo3 PanicException extends BaseException, not Exception
-        err_msg = str(exc)[:300]
+        err_msg = (
+            _classify_docx_error(path, exc)
+            if path.suffix.lower() == ".docx"
+            else str(exc)[:300]
+        )
         if path.suffix.lower() == ".docx":
             candidates = sorted(
                 p for p in carpeta.rglob("*.pdf")
@@ -557,12 +613,12 @@ def _safe_extract(
                 pdf_path = candidates[0]
                 try:
                     text = extract_text_from_file(pdf_path)
-                    if text and text.strip():
-                        return text, pdf_path.name, err_msg
-                    return None, None, (
-                        f"docx ilegible: {err_msg}; "
-                        f"pdf {pdf_path.name}: sin texto extraíble"
-                    )
+                    reason = _is_protected_or_empty(text)
+                    if reason:
+                        return None, None, (
+                            f"docx: {err_msg}; pdf {pdf_path.name}: {reason}"
+                        )
+                    return text, pdf_path.name, err_msg
                 except BaseException as exc2:
                     return None, None, f"docx: {err_msg}; pdf: {str(exc2)[:200]}"
         return None, None, err_msg
