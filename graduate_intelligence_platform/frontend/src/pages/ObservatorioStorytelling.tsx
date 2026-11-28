@@ -10,12 +10,11 @@ import {
 import { Bar, Doughnut, Scatter } from 'react-chartjs-2';
 import {
   IconGauge, IconChartBar, IconSchool, IconTarget,
-  IconAlertTriangle, IconBriefcase, IconListCheck,
+  IconBriefcase, IconListCheck,
   IconWorld, IconChartDonut, IconClipboardList, IconCircleCheck,
-  IconTool, IconBrain, IconBolt, IconUser,
+  IconBrain, IconBolt,
   IconCalendar, IconCoin, IconShield, IconAward,
   IconBulb, IconMessage, IconUsers, IconCheck,
-  IconBuilding, IconSearch, IconFileDescription, IconTrophy,
   type IconProps,
 } from '@tabler/icons-react';
 import type { ForwardRefExoticComponent, RefAttributes } from 'react';
@@ -54,16 +53,22 @@ interface Summary {
 }
 interface SkillMercado  { skill: string; frecuencia: number; tipo_skill?: string }
 interface SkillPrograma { skill: string; cobertura: number; asignaturas?: string[] }
-interface Brecha        { skill: string; frecuencia_mercado: number }
-interface Fortaleza     { skill: string; frecuencia_mercado: number; cobertura_programa: number }
+interface Brecha           { skill: string; frecuencia_mercado: number; tipo_skill?: string }
+interface TransversalSkill { skill: string; frecuencia_mercado: number; tipo_skill?: string }
+interface Fortaleza     { skill: string; frecuencia_mercado: number; cobertura_programa: number; regla?: string; prog_skill_match?: string; tipo_skill?: string }
 interface Exclusiva     { skill: string; cobertura: number }
-interface MatrizSkill   { skill: string; demanda_mercado: number; oferta_programa: number }
+interface MatrizSkill   { skill: string; demanda_mercado: number; oferta_programa: number; tipo?: 'fortaleza' | 'brecha' | 'transversal' | 'solo_programa' }
 interface SkillsAnalysis {
   program_id: number;
   skills_mercado: SkillMercado[]; skills_programa: SkillPrograma[];
   brechas: Brecha[]; fortalezas: Fortaleza[]; exclusivas_programa: Exclusiva[];
   cobertura_pct: number;
   matriz_completa?: MatrizSkill[];
+  brechas_criticas?: Brecha[];
+  transversales?: TransversalSkill[];
+  evidencia_baja?: boolean;
+  n_matches?: number;
+  n_vacantes_muestra?: number;
 }
 interface Competitor {
   nombre_ies: string; nombre_programa: string; ciudad: string; modalidad: string;
@@ -72,6 +77,17 @@ interface Competitor {
   periodicidad_admision: string; matriculados: number; graduados: number; inscritos: number;
 }
 interface UniversityData { program_id: number; competitors: Competitor[]; total: number }
+
+interface MarketHallazgo {
+  texto: string; fuente: string; url: string; fecha: string; verificada: boolean;
+}
+interface MarketStudiesData {
+  resumen?: string;
+  hallazgos: MarketHallazgo[];
+  habilidades_al_alza?: string[];
+  pierde_peso?: { texto: string; lectura_propia: boolean };
+  evidencia?: 'industria' | 'academica' | 'mixta';
+}
 interface OfertaDemandaMercado {
   programas_similares: number; instituciones: number;
   matriculados_total: number; graduados_total: number;
@@ -94,13 +110,16 @@ interface RAPropuesto {
   codigo: string; texto: string; tipo: 'nuevo' | 'modificado'; skills_incorporadas: string[];
 }
 interface RedisenioPropuesta {
-  asignatura: string; relevancia_score: number; confianza: 'alta' | 'media' | 'baja';
+  asignatura: string; relevancia_score: number; confianza?: 'alta' | 'media' | 'baja';
   brechas_relevantes: string[]; ras_actuales_texto: string;
   ras_propuestos: RAPropuesto[]; skills_incorporadas: string[]; justificacion?: string;
 }
 interface RediseniResult {
   program_id: number; asignaturas_analizadas: number;
-  propuestas: RedisenioPropuesta[]; advertencia?: string; debug?: Record<string, unknown>;
+  brechas_totales?: number; brechas_criticas_count?: number;
+  propuestas: RedisenioPropuesta[];
+  brechas_sin_asignatura?: { skill: string; frecuencia_mercado: number }[];
+  advertencia?: string; evidencia_baja?: boolean; debug?: Record<string, unknown>;
 }
 interface RediseniJob {
   job_id: string; status: 'queued' | 'running' | 'done' | 'error';
@@ -115,18 +134,17 @@ const PROGRAMS = [
   { id: 20,  label: 'Neuropsicología y Educación',    nombre: 'Especialización en Neuropsicología y Educación', creditos: 30, duracion: '2', periodicidad: 'Semestral' },
   { id: 9,   label: 'Dirección y Gestión de Proyectos', nombre: 'Especialización en Dirección y Gestión de Proyectos', creditos: 24, duracion: '2', periodicidad: 'Semestral' },
   { id: 109, label: 'Ingeniería Informática',           nombre: 'Ingeniería Informática',                             creditos: null, duracion: '4', periodicidad: 'Semestral' },
+  { id: 146, label: 'Marketing y Publicidad',           nombre: 'Pregrado en Marketing y Publicidad',                creditos: null, duracion: '5', periodicidad: 'Semestral' },
 ];
 
 // ─── Nav items ────────────────────────────────────────────────────────────────
-type ViewId = 'resumen' | 'mercado' | 'programa' | 'cobertura' | 'brechas' | 'empleos' | 'recomendaciones' | 'contexto';
+type ViewId = 'resumen' | 'mercado' | 'programa' | 'cobertura' | 'recomendaciones' | 'contexto';
 
 const NAV_ITEMS: { id: ViewId; label: string; Icon: ForwardRefExoticComponent<IconProps & RefAttributes<SVGSVGElement>> }[] = [
   { id: 'resumen',         label: 'Resumen',         Icon: IconGauge         },
   { id: 'mercado',         label: 'Mercado',          Icon: IconChartBar      },
   { id: 'programa',        label: 'Programa',         Icon: IconSchool        },
   { id: 'cobertura',       label: 'Oferta y Demanda', Icon: IconTarget        },
-  { id: 'brechas',         label: 'Brechas',          Icon: IconAlertTriangle },
-  { id: 'empleos',         label: 'Empleos',          Icon: IconBriefcase     },
   { id: 'recomendaciones', label: 'Recomendaciones',  Icon: IconListCheck     },
   { id: 'contexto',        label: 'Contexto',         Icon: IconWorld         },
 ];
@@ -174,6 +192,8 @@ const FALLBACK_SKILLS: Record<number, SkillsAnalysis> = {
       { skill: 'Airflow', frecuencia_mercado: 12 }, { skill: 'dbt', frecuencia_mercado: 10 },
     ],
     exclusivas_programa: [{ skill: 'R', cobertura: 3 }, { skill: 'Estadística', cobertura: 3 }],
+    brechas_criticas: [{ skill: 'Spark', frecuencia_mercado: 16 }, { skill: 'AWS', frecuencia_mercado: 14 }],
+    transversales: [], evidencia_baja: false, n_matches: 0,
   },
   11: {
     program_id: 11, cobertura_pct: 61,
@@ -195,6 +215,8 @@ const FALLBACK_SKILLS: Record<number, SkillsAnalysis> = {
       { skill: 'Kubernetes', frecuencia_mercado: 11 },
     ],
     exclusivas_programa: [{ skill: 'Estadística', cobertura: 4 }, { skill: 'Álgebra Lineal', cobertura: 3 }],
+    brechas_criticas: [{ skill: 'AWS', frecuencia_mercado: 15 }, { skill: 'Docker', frecuencia_mercado: 13 }],
+    transversales: [], evidencia_baja: false, n_matches: 0,
   },
   108: {
     program_id: 108, cobertura_pct: 38,
@@ -210,17 +232,83 @@ const FALLBACK_SKILLS: Record<number, SkillsAnalysis> = {
       { skill: 'Análisis datos', frecuencia_mercado: 14 }, { skill: 'SPSS', frecuencia_mercado: 11 },
     ],
     exclusivas_programa: [{ skill: 'Criminología', cobertura: 4 }],
+    brechas_criticas: [{ skill: 'Análisis datos', frecuencia_mercado: 14 }],
+    transversales: [], evidencia_baja: false, n_matches: 0,
   },
-  20: { program_id: 20, skills_mercado: [], skills_programa: [], brechas: [], fortalezas: [], exclusivas_programa: [], cobertura_pct: 0 },
-  9:  { program_id: 9, cobertura_pct: 0, skills_mercado: [], skills_programa: [], brechas: [], fortalezas: [], exclusivas_programa: [] },
+  20: { program_id: 20, skills_mercado: [], skills_programa: [], brechas: [], fortalezas: [], exclusivas_programa: [], cobertura_pct: 0, brechas_criticas: [], transversales: [], evidencia_baja: false, n_matches: 0 },
+  9:  { program_id: 9, cobertura_pct: 0, skills_mercado: [], skills_programa: [], brechas: [], fortalezas: [], exclusivas_programa: [], brechas_criticas: [], transversales: [], evidencia_baja: false, n_matches: 0 },
 };
 
-// ─── Pertinencia scale ─────────────────────────────────────────────────────────
-function pertinenciaLevel(score: number): { label: string; color: string; bg: string; desc: string } {
-  if (score >= 75) return { label: 'Excelente', color: '#059669', bg: '#d1fae5', desc: 'El currículo está muy bien alineado con las demandas actuales del mercado laboral.' };
-  if (score >= 60) return { label: 'Buena',     color: '#2563eb', bg: '#dbeafe', desc: 'Buena alineación general; existen oportunidades de fortalecimiento en áreas específicas.' };
-  if (score >= 40) return { label: 'Moderada',  color: C.gold,   bg: C.goldBg,  desc: 'Alineación parcial. Se recomienda actualización curricular prioritaria.' };
-  return              { label: 'Crítica',   color: '#dc2626', bg: '#fee2e2', desc: 'Brecha significativa entre el currículo y las competencias demandadas por el mercado.' };
+
+// ─── veredictoPrograma — single unified verdict ───────────────────────────────
+type Veredicto = 'Evidencia limitada' | 'Actualizar' | 'Fortalecer' | 'Mantener';
+
+interface VeredictoOutput {
+  label: Veredicto;
+  color: string;
+  bg: string;
+  rule: string;      // cifras reales del programa, e.g. "Cobertura 55.2 % · 5 brechas críticas"
+  threshold: string; // umbral que disparó el resultado o motivo de la guardia
+  // Solo presente cuando evidenciaBaja=true (hay datos pero confianza baja).
+  // Ausente cuando dataPobre=true o skills=null (sin datos suficientes).
+  preliminar?: { label: Veredicto; rule: string };
+}
+
+const UMBRALES_VEREDICTO = {
+  actualizar_cobertura: 50,
+  actualizar_criticas:  6,
+  fortalecer_cobertura: 75,
+  fortalecer_criticas:  3,
+} as const;
+
+function _veredictoSinGuardia(cobertura: number, criticas: number, ruleStr: string): VeredictoOutput {
+  const { actualizar_cobertura: AC, actualizar_criticas: AK, fortalecer_cobertura: FC, fortalecer_criticas: FK } = UMBRALES_VEREDICTO;
+  if (cobertura < AC || criticas >= AK) {
+    const parts: string[] = [];
+    if (cobertura < AC) parts.push(`Cobertura < ${AC} %`);
+    if (criticas >= AK) parts.push(`≥ ${AK} brechas críticas`);
+    return {
+      label: 'Actualizar', color: '#DC2626', bg: '#FEE2E2',
+      rule: ruleStr, threshold: parts.join(' y '),
+    };
+  }
+  if (cobertura < FC || criticas >= FK) {
+    const parts: string[] = [];
+    if (cobertura < FC) parts.push(`Cobertura < ${FC} %`);
+    if (criticas >= FK) parts.push(`≥ ${FK} brechas críticas`);
+    return {
+      label: 'Fortalecer', color: '#D97706', bg: '#FEF3C7',
+      rule: ruleStr, threshold: parts.join(' y '),
+    };
+  }
+  return {
+    label: 'Mantener', color: '#059669', bg: '#D1FAE5',
+    rule: ruleStr, threshold: `Cobertura ≥ ${FC} % y < ${FK} brechas críticas`,
+  };
+}
+
+function veredictoPrograma({
+  cobertura, criticas, evidenciaBaja, dataPobre,
+}: { cobertura: number; criticas: number; evidenciaBaja: boolean; dataPobre: boolean }): VeredictoOutput {
+  const coberturaValida = Number.isFinite(cobertura) ? cobertura : 0;
+  const criticasValidas = Number.isFinite(criticas)  ? criticas  : 0;
+  const ruleStr = `Cobertura ${coberturaValida.toFixed(1)} % · ${criticasValidas} brechas críticas`;
+
+  if (dataPobre || !Number.isFinite(cobertura) || !Number.isFinite(criticas)) {
+    return {
+      label: 'Evidencia limitada', color: '#6B7280', bg: '#F3F4F6',
+      rule: 'Sin datos suficientes', threshold: 'Sin vacantes suficientes para este programa',
+    };
+  }
+  if (evidenciaBaja) {
+    const prel = _veredictoSinGuardia(coberturaValida, criticasValidas, ruleStr);
+    return {
+      label: 'Evidencia limitada', color: '#6B7280', bg: '#F3F4F6',
+      rule: ruleStr, threshold: 'Menos de 15 vacantes en la muestra de mercado',
+      preliminar: { label: prel.label, rule: ruleStr },
+    };
+  }
+  return _veredictoSinGuardia(coberturaValida, criticasValidas, ruleStr);
 }
 
 // ─── Skill normalization + classification ─────────────────────────────────────
@@ -395,7 +483,7 @@ function ProposalCard({ prop }: { prop: RedisenioPropuesta }) {
     media: { bg: '#FEF3C7', color: '#92400E', label: 'Confianza media' },
     baja:  { bg: '#F3F4F6', color: '#374151', label: 'Confianza baja'  },
   };
-  const conf = confStyle[prop.confianza] ?? confStyle.baja;
+  const conf = prop.confianza ? (confStyle[prop.confianza] ?? confStyle.baja) : null;
   const TRUNCATE = 300;
   const truncated = prop.ras_actuales_texto.length > TRUNCATE && !expanded;
   const displayText = truncated ? prop.ras_actuales_texto.slice(0, TRUNCATE) + '…' : prop.ras_actuales_texto;
@@ -403,7 +491,7 @@ function ProposalCard({ prop }: { prop: RedisenioPropuesta }) {
     <div style={{ border: `1px solid ${C.border}`, borderRadius: 12, overflow: 'hidden', marginBottom: 16, background: C.white }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: `1px solid ${C.border}`, background: '#F9FAFB' }}>
         <p style={{ fontSize: 13, fontWeight: 700, color: C.navy, margin: 0 }}>{prop.asignatura}</p>
-        <span style={{ fontSize: 10, fontWeight: 700, background: conf.bg, color: conf.color, borderRadius: 20, padding: '2px 8px' }}>{conf.label}</span>
+        {conf && <span style={{ fontSize: 10, fontWeight: 700, background: conf.bg, color: conf.color, borderRadius: 20, padding: '2px 8px' }}>{conf.label}</span>}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
         <div style={{ padding: '14px 16px', borderRight: `1px solid ${C.border}`, background: '#F9FAFB' }}>
@@ -501,115 +589,10 @@ function DonutChart({ labels, values, colors }: { labels: string[]; values: numb
   return <Doughnut data={data} options={options} />;
 }
 
-function SkillScatter({ matriz }: { matriz: MatrizSkill[] }) {
-  if (matriz.length === 0) return <p style={{ fontSize: 12, color: '#9CA3AF', textAlign: 'center', paddingTop: 20 }}>Sin datos de matriz</p>;
-
-  const medX = [...matriz].sort((a, b) => a.demanda_mercado - b.demanda_mercado)[Math.floor(matriz.length / 2)]?.demanda_mercado ?? 0;
-  const medY = [...matriz].sort((a, b) => a.oferta_programa - b.oferta_programa)[Math.floor(matriz.length / 2)]?.oferta_programa ?? 0;
-
-  const quadrant = (d: number, o: number) => {
-    if (d >= medX && o >= medY) return { color: '#059669', q: 'Bien cubiertas' };
-    if (d >= medX && o < medY)  return { color: '#EF4444', q: 'Brecha crítica' };
-    if (d < medX  && o >= medY) return { color: '#2563EB', q: 'Exclusiva prog.' };
-    return { color: '#9CA3AF', q: 'Sin relevancia' };
-  };
-
-  // Group by quadrant color for datasets (Chart.js scatter needs datasets per color)
-  const groups: Record<string, { label: string; color: string; points: { x: number; y: number; skill: string }[] }> = {
-    green: { label: 'Bien cubiertas',  color: '#059669', points: [] },
-    red:   { label: 'Brechas críticas', color: '#EF4444', points: [] },
-    blue:  { label: 'Exclusivas prog.', color: '#2563EB', points: [] },
-    gray:  { label: 'Sin relevancia',  color: '#9CA3AF', points: [] },
-  };
-  for (const m of matriz) {
-    const { q } = quadrant(m.demanda_mercado, m.oferta_programa);
-    const key = q === 'Bien cubiertas' ? 'green' : q === 'Brecha crítica' ? 'red' : q === 'Exclusiva prog.' ? 'blue' : 'gray';
-    groups[key].points.push({ x: m.demanda_mercado, y: m.oferta_programa, skill: m.skill });
-  }
-
-  const datasets = Object.values(groups).map(g => ({
-    label: g.label,
-    data: g.points,
-    backgroundColor: g.color + 'CC',
-    borderColor: g.color,
-    borderWidth: 1,
-    pointRadius: 5,
-    pointHoverRadius: 7,
-  }));
-
-  const options = {
-    responsive: true,
-    maintainAspectRatio: false,
-    plugins: {
-      legend: { position: 'bottom' as const, labels: { font: { size: 10 }, boxWidth: 10, padding: 10 } },
-      tooltip: {
-        callbacks: {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          label: (ctx: any) =>
-            `${(ctx.raw as { skill?: string }).skill ?? ''} — Demanda: ${ctx.raw.x} vac / Oferta: ${ctx.raw.y} mat`,
-        },
-      },
-    },
-    scales: {
-      x: {
-        title: { display: true, text: 'Demanda del mercado (vacantes)', font: { size: 10 }, color: '#9CA3AF' },
-        grid: { color: '#F3F4F6' },
-        ticks: { font: { size: 10 }, color: '#9CA3AF' },
-      },
-      y: {
-        title: { display: true, text: 'Oferta del programa (materias)', font: { size: 10 }, color: '#9CA3AF' },
-        grid: { color: '#F3F4F6' },
-        ticks: { font: { size: 10 }, color: '#9CA3AF' },
-      },
-    },
-  };
-
-  return (
-    <div style={{ position: 'relative', height: '100%' }}>
-      {/* Quadrant labels */}
-      <div style={{ position: 'absolute', top: 6, right: 10, fontSize: 9, fontWeight: 700, color: '#059669', opacity: 0.7, pointerEvents: 'none' }}>Bien cubiertas ↑</div>
-      <div style={{ position: 'absolute', bottom: 28, right: 10, fontSize: 9, fontWeight: 700, color: '#EF4444', opacity: 0.7, pointerEvents: 'none' }}>Brechas críticas ↘</div>
-      <div style={{ position: 'absolute', top: 6, left: 52, fontSize: 9, fontWeight: 700, color: '#2563EB', opacity: 0.7, pointerEvents: 'none' }}>Exclusivas ↑</div>
-      <div style={{ position: 'absolute', bottom: 28, left: 52, fontSize: 9, fontWeight: 700, color: '#9CA3AF', opacity: 0.7, pointerEvents: 'none' }}>Sin relevancia</div>
-      <Scatter data={{ datasets }} options={options} />
-    </div>
-  );
-}
-
 // ─── Dashboard primitives ─────────────────────────────────────────────────────
 
 function isNoiseSkill(skill: string): boolean {
   return skill.length > 40 || skill.toLowerCase().includes('confianza extraccion');
-}
-
-function SkillBarList({ items, color, valueLabel = 'vacantes' }: {
-  items: { label: string; value: number; rawSkill?: string }[];
-  color: string;
-  valueLabel?: string;
-}) {
-  const max = Math.max(...items.map(i => i.value), 1);
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-      {items.map(({ label, value, rawSkill }) => {
-        const sk = rawSkill ?? label;
-        const isCert = isCertSkill(sk);
-        return (
-          <div key={label} style={{ display: 'grid', gridTemplateColumns: '1fr 2fr auto', alignItems: 'center', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 3, minWidth: 0 }}>
-              <span title={label} style={{ fontSize: 11, color: '#4B5563', fontWeight: 500 }}>{label}</span>
-              {isCert && (
-                <span style={{ fontSize: 8, fontWeight: 700, color: '#7C3AED', background: '#EDE9FE', borderRadius: 3, padding: '1px 4px', whiteSpace: 'nowrap' }}>Marco/Cert.</span>
-              )}
-            </div>
-            <div style={{ height: 7, borderRadius: 6, background: '#E5E7EB', overflow: 'hidden' }}>
-              <div style={{ height: '100%', width: `${(value / max) * 100}%`, borderRadius: 6, background: color }} />
-            </div>
-            <span title={`${value} ${valueLabel}`} style={{ fontSize: 10, color: '#9CA3AF', minWidth: 22, textAlign: 'right' }}>{value}</span>
-          </div>
-        );
-      })}
-    </div>
-  );
 }
 
 function DashPanel({ title, children, style, className, badge }: {
@@ -647,8 +630,7 @@ interface ViewProps {
   summary: Summary;
   prog: Programa;
   meta: typeof PROGRAMS[0];
-  score: number;
-  nivel: ReturnType<typeof pertinenciaLevel>;
+  veredicto: VeredictoOutput | null;
   coberturaPct: number;
   brechaPct: number;
   empCompatibles: number;
@@ -671,16 +653,16 @@ interface ViewProps {
 const TIPO_META: Record<string, { bar: string; label: string; badgeBg: string; badgeColor: string }> = {
   herramienta: { bar: '#3B82F6', label: 'Herramienta', badgeBg: '#DBEAFE', badgeColor: '#1D4ED8' },
   tecnica:     { bar: '#059669', label: 'Conocimiento', badgeBg: '#D1FAE5', badgeColor: '#065F46' },
-  habilidad:   { bar: '#F59E0B', label: 'Habilidad',   badgeBg: '#FEF3C7', badgeColor: '#92400E' },
+  habilidad:   { bar: '#F59E0B', label: 'Habilidad blanda', badgeBg: '#FEF3C7', badgeColor: '#92400E' },
   competencia: { bar: '#14B8A6', label: 'Competencia',  badgeBg: '#CCFBF1', badgeColor: '#0F766E' },
 };
 function tipoMeta(tipo: string | undefined) {
   return TIPO_META[tipo ?? ''] ?? { bar: '#94A3B8', label: 'Otro', badgeBg: '#F1F5F9', badgeColor: '#475569' };
 }
 
-function ViewResumen({ summary, prog, meta, score, nivel, coberturaPct, empCompatibles, skills, skillsMercadoDeduped, univ, totales, dataPobre }: ViewProps) {
+function ViewResumen({ summary, prog, meta, veredicto, coberturaPct, empCompatibles, skills, skillsMercadoDeduped, univ, totales, dataPobre }: ViewProps) {
   const topMarket  = skillsMercadoDeduped.slice(0, 8);
-  const topBrechas = [...(skills?.brechas ?? [])].sort((a, b) => (b.frecuencia_mercado ?? 0) - (a.frecuencia_mercado ?? 0)).slice(0, 6);
+  const topBrechas = [...(skills?.brechas_criticas ?? skills?.brechas ?? [])].sort((a, b) => (b.frecuencia_mercado ?? 0) - (a.frecuencia_mercado ?? 0)).slice(0, 6);
   const maxMarket  = topMarket[0]?.frecuencia ?? 1;
 
   // Afinidad ocupacional: (high + medium) vacantes / total
@@ -701,9 +683,9 @@ function ViewResumen({ summary, prog, meta, score, nivel, coberturaPct, empCompa
     : { label: 'Brecha', bg: '#FEE2E2', color: '#991B1B' };
 
   // Brechas badge
-  const totalBrechas      = skills?.brechas.length ?? 0;
-  const altaBrechasCount  = Math.min(topBrechas.length, 3);
-  const brechasBadge      = totalBrechas > 0
+  const totalBrechas         = skills?.brechas?.length ?? 0;
+  const criticalBrechasCount = skills?.brechas_criticas?.length ?? totalBrechas;
+  const brechasBadge         = criticalBrechasCount > 0
     ? { label: 'Atención', bg: '#FEF3C7', color: '#92400E' }
     : { label: 'Sin brechas', bg: '#D1FAE5', color: '#065F46' };
 
@@ -771,16 +753,24 @@ function ViewResumen({ summary, prog, meta, score, nivel, coberturaPct, empCompa
     `Elevar la cobertura curricular del ${coberturaPct}% hacia una meta institucional definida por el comité.`,
     `Integrar proyectos empresariales con ${topMarket.slice(0, 3).map(s => displaySkill(s.skill)).join(', ')}.`,
   ];
-  const decisionEjecutiva = afinidadPct >= 60
-    ? `Actualizar el currículo para convertir la alta afinidad ocupacional en mayor pertinencia y empleabilidad.`
-    : `Revisar la alineación del programa con el mercado laboral para incrementar la pertinencia integral.`;
+  const decisionEjecutiva = veredicto === null ? null
+    : veredicto.label === 'Mantener'
+    ? `Sostener la actualización curricular continua y monitorear el mercado para anticipar cambios en la demanda.`
+    : veredicto.label === 'Fortalecer'
+    ? `Priorizar las brechas identificadas en el plan de mejora curricular y revisar la alineación con el mercado de forma periódica.`
+    : veredicto.label === 'Actualizar'
+    ? `Iniciar una revisión curricular estructurada con participación del sector productivo para cerrar las brechas identificadas.`
+    : `Ampliar el seguimiento de vacantes antes de tomar decisiones curriculares de fondo.`;
 
-  // Interpretation callout
-  const interpretacion = afinidadPct >= 60 && score < 55
-    ? `Existe una alta oportunidad laboral para el perfil, pero el currículo solo responde parcialmente a los requisitos solicitados. La baja pertinencia no proviene de la falta de vacantes, sino de las brechas de cobertura y aplicación.`
-    : score >= 60
-    ? `El programa muestra buena alineación con el mercado laboral. Se recomienda mantener la actualización curricular continua para sostener la pertinencia.`
-    : `El programa presenta brechas significativas frente a las demandas del mercado. Se requiere actualización curricular prioritaria en las áreas identificadas.`;
+  // Interpretation callout — derived from veredicto, never from score_promedio
+  const interpretacion = veredicto === null ? null
+    : veredicto.label === 'Mantener'
+    ? `El currículo responde bien a las demandas actuales del mercado. Se recomienda mantener la actualización continua para sostener esta posición.`
+    : veredicto.label === 'Fortalecer'
+    ? `El programa cubre parcialmente los requisitos del mercado. Fortalecer las áreas con mayor demanda y menor cobertura puede mejorar su alineación con el mercado.`
+    : veredicto.label === 'Actualizar'
+    ? `El programa presenta brechas significativas frente a las demandas del mercado. Se requiere actualización curricular prioritaria en las áreas identificadas.`
+    : `Los datos disponibles no son suficientes para un diagnóstico preciso. Interpreta los indicadores con cautela hasta contar con más vacantes analizadas.`;
 
   const TH = { textAlign: 'left' as const, padding: '5px 8px', fontSize: 9, fontWeight: 700, color: '#9CA3AF', textTransform: 'uppercase' as const, letterSpacing: '0.06em', borderBottom: `1px solid ${C.border}` };
 
@@ -797,10 +787,18 @@ function ViewResumen({ summary, prog, meta, score, nivel, coberturaPct, empCompa
           </div>
         </div>
         <div style={{ textAlign: 'right', flexShrink: 0 }}>
-          <p style={{ fontSize: 11, color: '#6B7280', margin: 0 }}>{totales.matches} vacantes analizadas · Corte: {summary.fecha}</p>
+          <p style={{ fontSize: 11, color: '#6B7280', margin: 0 }}>{totales.matches} vacantes evaluadas · Corte: {summary.fecha}</p>
           <p style={{ fontSize: 8, fontWeight: 800, color: '#D1D5DB', letterSpacing: '0.12em', textTransform: 'uppercase', margin: '4px 0 0' }}>DATOS QUE IMPULSAN FUTUROS</p>
         </div>
       </div>
+
+      {/* ── evidencia_baja warning ──────────────────────────────────────────── */}
+      {skills?.evidencia_baja && (
+        <div style={{ background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: 10, padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          <span style={{ fontSize: 16, flexShrink: 0 }}>⚠️</span>
+          <span style={{ fontSize: 12, color: '#92400E' }}>Pocas vacantes en la muestra de mercado: interpreta estos resultados con cautela.</span>
+        </div>
+      )}
 
       {/* ── 5 KPI cards ────────────────────────────────────────────────────── */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 flex-shrink-0">
@@ -808,7 +806,7 @@ function ViewResumen({ summary, prog, meta, score, nivel, coberturaPct, empCompa
         <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 12, padding: '12px 14px' }}>
           <p style={{ fontSize: 9, fontWeight: 700, color: '#9CA3AF', textTransform: 'uppercase', letterSpacing: '0.07em', margin: '0 0 5px' }}>Afinidad ocupacional</p>
           <p style={{ fontSize: 26, fontWeight: 800, color: '#059669', margin: '0 0 2px', lineHeight: 1 }}>{afinidadCount}</p>
-          <p style={{ fontSize: 9, color: '#6B7280', margin: '0 0 5px', lineHeight: 1.4 }}>vacantes con alta alineación al perfil de egreso</p>
+          <p style={{ fontSize: 9, color: '#6B7280', margin: '0 0 5px', lineHeight: 1.4 }}>vacantes con afinidad alta o media</p>
           <span style={{ fontSize: 9, fontWeight: 700, borderRadius: 20, padding: '2px 8px', background: afinidadBadge.bg, color: afinidadBadge.color }}>{afinidadBadge.label}</span>
         </div>
         {/* 2. Cobertura curricular */}
@@ -820,18 +818,21 @@ function ViewResumen({ summary, prog, meta, score, nivel, coberturaPct, empCompa
           </p>
           <span style={{ fontSize: 9, fontWeight: 700, borderRadius: 20, padding: '2px 8px', background: coberturaBadge.bg, color: coberturaBadge.color }}>{coberturaBadge.label}</span>
         </div>
-        {/* 3. Pertinencia integral */}
-        <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 12, padding: '12px 14px' }}>
-          <p style={{ fontSize: 9, fontWeight: 700, color: '#9CA3AF', textTransform: 'uppercase', letterSpacing: '0.07em', margin: '0 0 5px' }}>Pertinencia integral</p>
-          <p style={{ fontSize: 26, fontWeight: 800, color: nivel.color, margin: '0 0 2px', lineHeight: 1 }}>{score.toFixed(0)}<span style={{ fontSize: 13, fontWeight: 600, color: '#9CA3AF' }}>/100</span></p>
-          <p style={{ fontSize: 9, color: '#6B7280', margin: '0 0 5px', lineHeight: 1.4 }}>Índice ponderado de afinidad, cobertura y relevancia</p>
-          <span style={{ fontSize: 9, fontWeight: 700, borderRadius: 20, padding: '2px 8px', background: nivel.bg, color: nivel.color }}>{nivel.label}</span>
+        {/* 3. Veredicto curricular */}
+        <div style={{ background: veredicto ? veredicto.bg : '#F9FAFB', border: `1px solid ${veredicto ? veredicto.color + '44' : C.border}`, borderRadius: 12, padding: '12px 14px' }}>
+          <p style={{ fontSize: 9, fontWeight: 700, color: '#9CA3AF', textTransform: 'uppercase', letterSpacing: '0.07em', margin: '0 0 5px' }}>Veredicto curricular</p>
+          <p style={{ fontSize: 22, fontWeight: 900, color: veredicto ? veredicto.color : '#9CA3AF', margin: '0 0 4px', lineHeight: 1.1 }}>{veredicto ? veredicto.label : '—'}</p>
+          <p style={{ fontSize: 9, color: '#374151', margin: '0 0 2px', lineHeight: 1.4 }}>{veredicto ? veredicto.rule : 'Cargando datos…'}</p>
+          <p style={{ fontSize: 8, color: '#9CA3AF', margin: veredicto?.preliminar ? '0 0 4px' : 0, lineHeight: 1.3 }}>{veredicto ? veredicto.threshold : ''}</p>
+          {veredicto?.preliminar && (
+            <p style={{ fontSize: 8, color: '#6B7280', margin: 0, lineHeight: 1.3 }}>Lectura preliminar: {veredicto.preliminar.label}</p>
+          )}
         </div>
-        {/* 4. Brechas detectadas */}
+        {/* 4. Brechas críticas */}
         <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 12, padding: '12px 14px' }}>
-          <p style={{ fontSize: 9, fontWeight: 700, color: '#9CA3AF', textTransform: 'uppercase', letterSpacing: '0.07em', margin: '0 0 5px' }}>Brechas detectadas</p>
-          <p style={{ fontSize: 26, fontWeight: 800, color: '#DC2626', margin: '0 0 2px', lineHeight: 1 }}>{totalBrechas}</p>
-          <p style={{ fontSize: 9, color: '#6B7280', margin: '0 0 5px', lineHeight: 1.4 }}>{altaBrechasCount} requieren intervención prioritaria</p>
+          <p style={{ fontSize: 9, fontWeight: 700, color: '#9CA3AF', textTransform: 'uppercase', letterSpacing: '0.07em', margin: '0 0 5px' }}>Brechas críticas</p>
+          <p style={{ fontSize: 26, fontWeight: 800, color: '#DC2626', margin: '0 0 2px', lineHeight: 1 }}>{criticalBrechasCount}</p>
+          <p style={{ fontSize: 9, color: '#6B7280', margin: '0 0 5px', lineHeight: 1.4 }}>{totalBrechas} brechas en total</p>
           <span style={{ fontSize: 9, fontWeight: 700, borderRadius: 20, padding: '2px 8px', background: brechasBadge.bg, color: brechasBadge.color }}>{brechasBadge.label}</span>
         </div>
         {/* 5. Requisitos analizados */}
@@ -843,13 +844,15 @@ function ViewResumen({ summary, prog, meta, score, nivel, coberturaPct, empCompa
       </div>
 
       {/* ── Interpretation callout ──────────────────────────────────────────── */}
-      <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 10, padding: '12px 16px', display: 'flex', gap: 12, alignItems: 'flex-start', flexShrink: 0 }}>
-        <span style={{ fontSize: 18, lineHeight: 1, flexShrink: 0 }}>🧭</span>
-        <div>
-          <p style={{ fontSize: 12, fontWeight: 700, color: C.navy, margin: '0 0 3px' }}>¿Cómo se interpreta?</p>
-          <p style={{ fontSize: 11, color: '#374151', margin: 0, lineHeight: 1.6 }}>{interpretacion}</p>
+      {interpretacion && (
+        <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 10, padding: '12px 16px', display: 'flex', gap: 12, alignItems: 'flex-start', flexShrink: 0 }}>
+          <span style={{ fontSize: 18, lineHeight: 1, flexShrink: 0 }}>🧭</span>
+          <div>
+            <p style={{ fontSize: 12, fontWeight: 700, color: C.navy, margin: '0 0 3px' }}>¿Cómo se interpreta?</p>
+            <p style={{ fontSize: 11, color: '#374151', margin: 0, lineHeight: 1.6 }}>{interpretacion}</p>
+          </div>
         </div>
-      </div>
+      )}
 
       {dataPobre ? (
         <ExplorandoMsg />
@@ -861,7 +864,7 @@ function ViewResumen({ summary, prog, meta, score, nivel, coberturaPct, empCompa
             {/* Left: Requisitos más solicitados por el mercado */}
             <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 12, padding: '16px 18px' }}>
               <p style={{ fontSize: 13, fontWeight: 700, color: C.navy, margin: '0 0 2px' }}>Requisitos más solicitados por el mercado</p>
-              <p style={{ fontSize: 10, color: '#9CA3AF', margin: '0 0 12px' }}>De las {afinidadCount} vacantes con alta afinidad al programa</p>
+              <p style={{ fontSize: 10, color: '#9CA3AF', margin: '0 0 12px' }}>De las {afinidadCount} vacantes con afinidad alta o media</p>
               {topMarket.length === 0 ? <Spinner /> : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {topMarket.map((s, i) => {
@@ -988,13 +991,15 @@ function ViewResumen({ summary, prog, meta, score, nivel, coberturaPct, empCompa
                 ))}
               </div>
               {/* Decisión ejecutiva callout */}
-              <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 10, padding: '12px 14px', display: 'flex', gap: 10, alignItems: 'flex-start' }}>
-                <span style={{ fontSize: 16, lineHeight: 1, flexShrink: 0 }}>⚙️</span>
-                <div>
-                  <p style={{ fontSize: 11, fontWeight: 700, color: '#1D4ED8', margin: '0 0 3px' }}>Decisión ejecutiva</p>
-                  <p style={{ fontSize: 10, color: '#1E40AF', margin: 0, lineHeight: 1.6 }}>{decisionEjecutiva}</p>
+              {decisionEjecutiva && (
+                <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 10, padding: '12px 14px', display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+                  <span style={{ fontSize: 16, lineHeight: 1, flexShrink: 0 }}>⚙️</span>
+                  <div>
+                    <p style={{ fontSize: 11, fontWeight: 700, color: '#1D4ED8', margin: '0 0 3px' }}>Decisión ejecutiva</p>
+                    <p style={{ fontSize: 10, color: '#1E40AF', margin: 0, lineHeight: 1.6 }}>{decisionEjecutiva}</p>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             {/* Referencia competitiva */}
@@ -1071,7 +1076,7 @@ function alignSkill(skill: string, daItems: DeepAnalysisItem[]): { estado: 'alin
 
 // ─── ViewMercadoLaboral — Pertinencia frente al mercado (6 secciones) ────────
 
-function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, skillsMercadoDeduped, univ, totales, programaId }: ViewProps) {
+function ViewMercadoLaboral({ prog, meta, veredicto, coberturaPct, skills, skillsMercadoDeduped, univ, totales, programaId }: ViewProps) {
   const [secTab, setSecTab] = useState<string>('perfiles');
   const [perfiles, setPerfiles] = useState<OccupationalProfile[]>([]);
   const [kpis, setKpis] = useState<{ total_ofertas: number; total_perfiles: number; total_skills: number } | null>(null);
@@ -1081,15 +1086,19 @@ function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, sk
   const [homologado, setHomologado] = useState<HomologadoData | null>(null);
   const [expandedFamilias, setExpandedFamilias] = useState<Set<string>>(new Set());
   const [expandedPerfiles, setExpandedPerfiles] = useState<Set<string>>(new Set());
+  const [brechasExpanded, setBrechasExpanded] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!programaId) return;
+    let cancelled = false;
+    const ctrl = new AbortController();
+    const sig = ctrl.signal;
     setLoading(true);
     const safeArr = (url: string) =>
-      fetch(url).then(r => r.ok ? r.json() : []).then(d => Array.isArray(d) ? d : []).catch(() => []);
+      fetch(url, { signal: sig }).then(r => r.ok ? r.json() : []).then(d => Array.isArray(d) ? d : []).catch(err => { if (err.name === 'AbortError') throw err; return []; });
     const safeObj = (url: string, fb: object) =>
-      fetch(url).then(r => r.ok ? r.json() : fb).then(d => (d && typeof d === 'object' && !Array.isArray(d)) ? d : fb).catch(() => fb);
+      fetch(url, { signal: sig }).then(r => r.ok ? r.json() : fb).then(d => (d && typeof d === 'object' && !Array.isArray(d)) ? d : fb).catch(err => { if (err.name === 'AbortError') throw err; return fb; });
     Promise.all([
       safeArr(`${API}/api/programas/${programaId}/perfiles-ocupacionales`),
       safeObj(`${API}/api/programas/${programaId}/perfiles-kpis`, { total_ofertas: 0, total_perfiles: 0, total_skills: 0 }),
@@ -1098,6 +1107,7 @@ function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, sk
       safeArr(`${API}/api/programas/${programaId}/tendencia-mensual`),
       safeObj(`${API}/api/programas/${programaId}/perfiles-homologados`, { kpis: null, familias: [] }),
     ]).then(([profs, kpiData, secs, cities, trend, homData]) => {
+      if (cancelled) return;
       setPerfiles(profs as OccupationalProfile[]);
       setKpis(kpiData as typeof kpis);
       setSectores(secs as SectorItem[]);
@@ -1105,26 +1115,21 @@ function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, sk
       setTendencia(trend as TendenciaItem[]);
       setHomologado(homData as HomologadoData);
       setLoading(false);
-    });
+    }).catch(() => {});
+    return () => { cancelled = true; ctrl.abort(); };
   }, [programaId]);
 
   const topMarket  = skillsMercadoDeduped.slice(0, 8);
-  const topBrechas = [...(skills?.brechas ?? [])].sort((a, b) => (b.frecuencia_mercado ?? 0) - (a.frecuencia_mercado ?? 0)).slice(0, 8);
+  const topBrechas = [...(skills?.brechas_criticas ?? skills?.brechas ?? [])].sort((a, b) => (b.frecuencia_mercado ?? 0) - (a.frecuencia_mercado ?? 0)).slice(0, 8);
   const totalRequisitos = skillsMercadoDeduped.length;
-  const totalBrechas    = skills?.brechas.length ?? 0;
+  const totalBrechas         = skills?.brechas?.length ?? 0;
+  const criticalBrechasCount = skills?.brechas_criticas?.length ?? totalBrechas;
 
-  const afinidadPct = Math.round((((prog?.labels?.high ?? 0) + (prog?.labels?.medium ?? 0)) / Math.max(totales.matches, 1)) * 100);
-  const pertLabel   = coberturaPct >= 60 ? 'ALTA' : coberturaPct >= 35 ? 'MEDIA' : 'BAJA';
-  const pertColor   = coberturaPct >= 60 ? '#059669' : coberturaPct >= 35 ? '#D97706' : '#DC2626';
-  const pertBg      = coberturaPct >= 60 ? '#D1FAE5' : coberturaPct >= 35 ? '#FEF3C7' : '#FEE2E2';
-  const pertDesc    = coberturaPct >= 60
-    ? 'Existe demanda, el programa está alineado con el mercado y presenta oportunidades de mejora.'
-    : coberturaPct >= 35
-    ? 'El programa responde parcialmente. Se recomienda fortalecer las brechas identificadas.'
-    : 'Brecha significativa entre el currículo y las competencias del mercado.';
+  const muestraTotal     = skills?.n_matches ?? 0;
+  const nVacantesMuestra = skills?.n_vacantes_muestra ?? muestraTotal;
 
-  const vacantesTotal = kpis?.total_ofertas ?? totales.matches;
-  const perfilesTotal = kpis?.total_perfiles ?? perfiles.length;
+  const perfilesTotal = homologado?.kpis?.perfiles_homologados ?? (kpis?.total_perfiles ?? perfiles.length);
+  const familiasTotal = homologado?.kpis?.familias_identificadas ?? 0;
   const maxPerf = perfiles[0]?.vacantes ?? 1;
   const maxSec  = sectores[0]?.vacantes ?? 1;
   const maxCiu  = ciudades[0]?.vacantes ?? 1;
@@ -1155,27 +1160,17 @@ function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, sk
       : 'Revisar y actualizar el plan de estudios con habilidades emergentes.',
     `Elevar la cobertura curricular del ${coberturaPct}% hacia una meta institucional definida por el comité.`,
     `Integrar proyectos empresariales con ${topMarket.slice(0, 3).map(s => displaySkill(s.skill)).join(', ')}.`,
-    totalBrechas > 4 ? 'Priorizar un plan de rediseño curricular con enfoque en empleabilidad.' : 'Mantener actualización continua del plan de estudios.',
+    criticalBrechasCount > 4 ? 'Priorizar un plan de rediseño curricular con enfoque en empleabilidad.' : 'Mantener actualización continua del plan de estudios.',
   ];
 
   const TH_ML = { padding: '5px 8px', fontSize: 9, fontWeight: 700 as const, color: '#9CA3AF', textTransform: 'uppercase' as const, letterSpacing: '0.06em', borderBottom: `1px solid ${C.border}`, textAlign: 'left' as const };
-
-  // Breadcrumb sections for reference
-  const BREAD = [
-    { id: '1', label: '¿Es pertinente?' },
-    { id: '2', label: '¿Qué demanda el mercado?' },
-    { id: '3', label: '¿Qué tanto responde el programa?' },
-    { id: '4', label: '¿Dónde están las brechas?' },
-    { id: '5', label: '¿Qué decisiones tomar?' },
-    { id: '6', label: '¿La tendencia es favorable?' },
-  ];
 
   const SEC_TABS = [
     { id: 'perfiles',       label: 'Perfiles ocupacionales' },
     { id: 'herramientas',   label: 'Herramientas' },
     { id: 'conocimientos',  label: 'Conocimientos' },
     { id: 'competencias',   label: 'Competencias' },
-    { id: 'habilidades',    label: 'Habilidades' },
+    { id: 'habilidades',    label: 'Habilidades blandas' },
     { id: 'sectores',       label: 'Sectores' },
     { id: 'ubicacion',      label: 'Ubicación geográfica' },
   ];
@@ -1192,16 +1187,6 @@ function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, sk
         <p style={{ fontSize: 10, color: '#9CA3AF', margin: 0, textAlign: 'right', flexShrink: 0 }}>Corte: {new Date().toLocaleDateString('es-CO')}</p>
       </div>
 
-      {/* ── Breadcrumb navigation ───────────────────────────────────────────────── */}
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', padding: '6px 0', borderBottom: `1px solid ${C.border}` }}>
-        {BREAD.map((b, i) => (
-          <span key={b.id} style={{ fontSize: 10, color: i === 0 ? C.navy : '#9CA3AF', fontWeight: i === 0 ? 700 : 500 }}>
-            <span style={{ color: C.navy, fontWeight: 700, marginRight: 3 }}>{b.id}</span>{b.label}
-            {i < BREAD.length - 1 && <span style={{ margin: '0 6px', color: '#D1D5DB' }}>›</span>}
-          </span>
-        ))}
-      </div>
-
       {/* ── SECCIÓN 1 — Lectura ejecutiva ─────────────────────────────────────── */}
       <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 12, padding: '16px 20px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
@@ -1212,13 +1197,12 @@ function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, sk
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr) 200px', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr) 200px', gap: 10 }}>
           {[
-            { icon: '💼', value: vacantesTotal.toLocaleString('es-CO'), label: 'Vacantes analizadas', sub: `${meta.nombre}` },
-            { icon: '👤', value: perfilesTotal, label: 'Perfiles ocupacionales', sub: 'Perfiles distintos detectados' },
-            { icon: '🎯', value: `${afinidadPct}%`, label: 'Afinidad perfil–mercado', sub: 'De las vacantes son pertinentes al programa' },
+            { icon: '💼', value: nVacantesMuestra.toLocaleString('es-CO'), label: 'Vacantes en la muestra de mercado', sub: `${muestraTotal} con habilidades identificadas` },
+            { icon: '👤', value: perfilesTotal, label: 'Perfiles ocupacionales', sub: `agrupados en ${familiasTotal} familias` },
             { icon: '🎓', value: `${coberturaPct}%`, label: 'Cobertura curricular', sub: 'De los requisitos principales' },
-            { icon: '⚠️', value: totalBrechas, label: 'Brechas prioritarias', sub: 'De alta demanda' },
+            { icon: '⚠️', value: criticalBrechasCount, label: 'Brechas prioritarias', sub: 'De alta demanda' },
           ].map((kpi, i) => (
             <div key={i} style={{ background: C.bg, border: `1px solid ${C.border}`, borderRadius: 10, padding: '12px 14px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
@@ -1229,11 +1213,15 @@ function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, sk
               <div style={{ fontSize: 9, color: '#9CA3AF' }}>{kpi.sub}</div>
             </div>
           ))}
-          {/* Pertinencia laboral badge */}
-          <div style={{ background: pertBg, border: `1px solid ${pertColor}33`, borderRadius: 10, padding: '12px 14px', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-            <div style={{ fontSize: 9, fontWeight: 700, color: pertColor, textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: 4 }}>PERTINENCIA LABORAL</div>
-            <div style={{ fontSize: 28, fontWeight: 900, color: pertColor, lineHeight: 1, marginBottom: 6 }}>{pertLabel}</div>
-            <div style={{ fontSize: 9, color: '#374151', lineHeight: 1.5 }}>{pertDesc}</div>
+          {/* Veredicto curricular badge — S1 */}
+          <div style={{ background: veredicto ? veredicto.bg : '#F9FAFB', border: `1px solid ${veredicto ? veredicto.color + '33' : C.border}`, borderRadius: 10, padding: '12px 14px', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
+            <div style={{ fontSize: 9, fontWeight: 700, color: veredicto ? veredicto.color : '#9CA3AF', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: 4 }}>VEREDICTO CURRICULAR</div>
+            <div style={{ fontSize: 22, fontWeight: 900, color: veredicto ? veredicto.color : '#9CA3AF', lineHeight: 1.1, marginBottom: 4 }}>{veredicto ? veredicto.label : '—'}</div>
+            <div style={{ fontSize: 9, color: '#374151', lineHeight: 1.5, marginBottom: veredicto?.preliminar ? 4 : 0 }}>{veredicto ? veredicto.rule : 'Cargando datos…'}</div>
+            <div style={{ fontSize: 8, color: '#9CA3AF', lineHeight: 1.3, marginBottom: veredicto?.preliminar ? 2 : 0 }}>{veredicto ? veredicto.threshold : ''}</div>
+            {veredicto?.preliminar && (
+              <div style={{ fontSize: 8, color: '#6B7280', lineHeight: 1.3 }}>Lectura preliminar: {veredicto.preliminar.label}</div>
+            )}
           </div>
         </div>
       </div>
@@ -1296,6 +1284,7 @@ function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, sk
                         <strong>{hk.vacantes_sin_homologar}</strong> vacante{hk.vacantes_sin_homologar !== 1 ? 's' : ''} sin clasificar — el catálogo de patrones se amplía progresivamente.
                       </p>
                     )}
+                    <p style={{ fontSize: 9, color: '#9CA3AF', margin: 0, lineHeight: 1.4 }}>Los perfiles se calculan sobre la muestra de mercado del programa (vacantes activas, corrida más reciente).</p>
                     {/* Jerarquía expandible */}
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
                       <thead><tr>
@@ -1395,7 +1384,7 @@ function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, sk
                               </div>
                             </td>
                             <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: 700, color: C.navy }}>{s.frecuencia ?? 0}</td>
-                            <td style={{ padding: '6px 8px', textAlign: 'right', color: '#6B7280' }}>{Math.round(((s.frecuencia ?? 0) / Math.max(vacantesTotal, 1)) * 100)}%</td>
+                            <td style={{ padding: '6px 8px', textAlign: 'right', color: '#6B7280' }}>{Math.round(((s.frecuencia ?? 0) / Math.max(muestraTotal, 1)) * 100)}%</td>
                           </tr>
                         );
                       })}
@@ -1495,28 +1484,10 @@ function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, sk
         )}
       </div>
 
-      {/* ── SECCIÓN 3 + 4 — Mapa de pertinencia + Brechas ───────────────────── */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-
-        {/* 3 — Scatter */}
-        <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 12, padding: '16px 20px' }}>
+      {/* ── SECCIÓN 3 — Brechas ─────────────────────────────────────────────── */}
+      <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 12, padding: '16px 20px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-            <span style={{ background: C.navy, color: '#fff', borderRadius: 6, fontSize: 11, fontWeight: 800, padding: '2px 8px' }}>3</span>
-            <div>
-              <p style={{ fontSize: 13, fontWeight: 800, color: C.navy, margin: 0 }}>¿Qué tanto responde el programa?</p>
-              <p style={{ fontSize: 10, color: '#6B7280', margin: 0 }}>Análisis de alineación entre demanda del mercado y cobertura curricular</p>
-            </div>
-          </div>
-          <p style={{ fontSize: 11, fontWeight: 700, color: '#374151', margin: '0 0 10px' }}>Mapa de pertinencia: Demanda vs. Cobertura curricular</p>
-          <div style={{ height: 220 }}>
-            <SkillScatter matriz={skills?.matriz_completa ?? []} />
-          </div>
-        </div>
-
-        {/* 4 — Brechas table */}
-        <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 12, padding: '16px 20px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-            <span style={{ background: '#DC2626', color: '#fff', borderRadius: 6, fontSize: 11, fontWeight: 800, padding: '2px 8px' }}>4</span>
+            <span style={{ background: '#DC2626', color: '#fff', borderRadius: 6, fontSize: 11, fontWeight: 800, padding: '2px 8px' }}>3</span>
             <div>
               <p style={{ fontSize: 13, fontWeight: 800, color: C.navy, margin: 0 }}>¿Dónde están las brechas?</p>
               <p style={{ fontSize: 10, color: '#6B7280', margin: 0 }}>Requisitos clave y nivel de cobertura curricular</p>
@@ -1528,18 +1499,19 @@ function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, sk
               <div style={{ overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 10 }}>
                   <thead><tr>
-                    {['Requisito', 'Tipo', 'Vacantes', 'Cobertura', 'Brecha', 'Prioridad'].map(h => (
+                    {['Requisito', 'Tipo', 'Vacantes', 'Demanda %', 'Brecha', 'Prioridad'].map(h => (
                       <th key={h} style={{ ...TH_ML, whiteSpace: 'nowrap' }}>{h}</th>
                     ))}
                   </tr></thead>
                   <tbody>
                     {topBrechas.map((b, i) => {
-                      const cat = classifySkill(b.skill);
+                      const cat = b.tipo_skill ?? classifySkill(b.skill);
                       const tm  = tipoMeta(cat);
                       const freq = b.frecuencia_mercado ?? 0;
-                      const pctDem = Math.round((freq / Math.max(vacantesTotal, 1)) * 100);
-                      const prioColor = i < 3 ? '#DC2626' : i < 5 ? '#D97706' : '#059669';
-                      const prioLabel = i < 3 ? 'Crítica' : i < 5 ? 'Alta' : 'Media';
+                      const pctDem = Math.round((freq / Math.max(muestraTotal, 1)) * 100);
+                      const esCritica = skills?.brechas_criticas?.some(bc => bc.skill === b.skill) ?? false;
+                      const prioColor = esCritica ? '#DC2626' : '#D97706';
+                      const prioLabel = esCritica ? 'Crítica' : 'Alta';
                       return (
                         <tr key={b.skill} style={{ borderBottom: `1px solid #F9FAFB` }}>
                           <td style={{ padding: '6px 8px', color: C.navy, fontWeight: 500 }}>
@@ -1571,44 +1543,105 @@ function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, sk
                     })}
                   </tbody>
                 </table>
-                <p style={{ fontSize: 10, color: '#9CA3AF', margin: '8px 0 0' }}>Ver todos los requisitos ({totalBrechas}) ›</p>
+                {brechasExpanded && (
+                  <div style={{ marginTop: 12 }}>
+                    <p style={{ fontSize: 11, fontWeight: 700, color: C.navy, margin: '0 0 8px' }}>Todos los requisitos detectados</p>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 10 }}>
+                      <thead><tr>
+                        {['Requisito', 'Tipo', 'Vacantes', 'Demanda %', 'Brecha', 'Prioridad'].map(h => (
+                          <th key={h} style={{ ...TH_ML, whiteSpace: 'nowrap' }}>{h}</th>
+                        ))}
+                      </tr></thead>
+                      <tbody>
+                        {[...(skills?.brechas ?? [])].sort((a, b) => (b.frecuencia_mercado ?? 0) - (a.frecuencia_mercado ?? 0)).map((b) => {
+                          const cat = b.tipo_skill ?? classifySkill(b.skill);
+                          const tm  = tipoMeta(cat);
+                          const freq = b.frecuencia_mercado ?? 0;
+                          const pctDemAll = Math.round((freq / Math.max(muestraTotal, 1)) * 100);
+                          const esCriticaAll = skills?.brechas_criticas?.some(bc => bc.skill === b.skill) ?? false;
+                          const prioColorAll = esCriticaAll ? '#DC2626' : '#D97706';
+                          const prioLabelAll = esCriticaAll ? 'Crítica' : 'Alta';
+                          return (
+                            <tr key={b.skill} style={{ borderBottom: `1px solid #F9FAFB` }}>
+                              <td style={{ padding: '6px 8px', color: C.navy, fontWeight: 500 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                                  <span style={{ fontSize: 12 }}>{cat === 'herramienta' ? '🔧' : cat === 'habilidad' ? '👥' : cat === 'competencia' ? '📊' : '📚'}</span>
+                                  {displaySkill(b.skill)}
+                                </div>
+                              </td>
+                              <td style={{ padding: '6px 8px' }}>
+                                <span style={{ fontSize: 8, fontWeight: 700, background: tm.badgeBg, color: tm.badgeColor, borderRadius: 3, padding: '1px 5px', whiteSpace: 'nowrap' }}>{tm.label}</span>
+                              </td>
+                              <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: 700, color: C.navy }}>{freq}</td>
+                              <td style={{ padding: '6px 8px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                                  <div style={{ width: 36, height: 4, background: '#E5E7EB', borderRadius: 2, overflow: 'hidden' }}>
+                                    <div style={{ width: `${pctDemAll}%`, height: '100%', background: '#EF4444', borderRadius: 2 }} />
+                                  </div>
+                                  <span style={{ fontSize: 9, color: '#9CA3AF' }}>{pctDemAll}%</span>
+                                </div>
+                              </td>
+                              <td style={{ padding: '6px 8px', textAlign: 'center' }}>
+                                <span style={{ fontSize: 9, fontWeight: 700, color: '#DC2626', background: '#FEE2E2', borderRadius: 4, padding: '1px 6px' }}>Sí</span>
+                              </td>
+                              <td style={{ padding: '6px 8px', textAlign: 'center' }}>
+                                <span style={{ fontSize: 9, fontWeight: 700, color: prioColorAll, background: `${prioColorAll}22`, borderRadius: 4, padding: '1px 6px' }}>{prioLabelAll}</span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '8px 0 0' }}>
+                  <span style={{ fontSize: 9, color: '#9CA3AF' }}>Calculado sobre {muestraTotal} vacantes con habilidades identificadas</span>
+                  <button
+                    onClick={() => setBrechasExpanded(v => !v)}
+                    style={{ fontSize: 10, color: '#6B7280', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
+                  >
+                    {brechasExpanded ? 'Ver menos ›' : `Ver todos los requisitos (${totalBrechas}) ›`}
+                  </button>
+                </div>
               </div>
             )
           }
         </div>
-      </div>
 
-      {/* ── SECCIÓN 5 — Decisiones ───────────────────────────────────────────── */}
+      {/* ── SECCIÓN 4 — Decisiones ───────────────────────────────────────────── */}
       <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 12, padding: '16px 20px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
-          <span style={{ background: C.navy, color: '#fff', borderRadius: 6, fontSize: 11, fontWeight: 800, padding: '2px 8px' }}>5</span>
+          <span style={{ background: C.navy, color: '#fff', borderRadius: 6, fontSize: 11, fontWeight: 800, padding: '2px 8px' }}>4</span>
           <div>
             <p style={{ fontSize: 13, fontWeight: 800, color: C.navy, margin: 0 }}>¿Qué decisiones tomar?</p>
             <p style={{ fontSize: 10, color: '#6B7280', margin: 0 }}>Síntesis y recomendaciones</p>
           </div>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr 1fr', gap: 16 }}>
-          {/* Pertinencia badge */}
-          <div style={{ background: pertBg, borderRadius: 10, padding: '14px 16px', border: `1px solid ${pertColor}33` }}>
-            <p style={{ fontSize: 9, fontWeight: 700, color: pertColor, textTransform: 'uppercase', letterSpacing: '0.1em', margin: '0 0 4px' }}>Pertinencia laboral:</p>
-            <p style={{ fontSize: 26, fontWeight: 900, color: pertColor, margin: '0 0 6px', lineHeight: 1 }}>{pertLabel}</p>
-            <p style={{ fontSize: 10, color: '#374151', lineHeight: 1.5, margin: 0 }}>{pertDesc}</p>
+          {/* Veredicto curricular badge — S4 */}
+          <div style={{ background: veredicto ? veredicto.bg : '#F9FAFB', borderRadius: 10, padding: '14px 16px', border: `1px solid ${veredicto ? veredicto.color + '33' : C.border}` }}>
+            <p style={{ fontSize: 9, fontWeight: 700, color: veredicto ? veredicto.color : '#9CA3AF', textTransform: 'uppercase', letterSpacing: '0.1em', margin: '0 0 4px' }}>Veredicto curricular:</p>
+            <p style={{ fontSize: 22, fontWeight: 900, color: veredicto ? veredicto.color : '#9CA3AF', margin: '0 0 4px', lineHeight: 1.1 }}>{veredicto ? veredicto.label : '—'}</p>
+            <p style={{ fontSize: 9, color: '#374151', lineHeight: 1.5, margin: veredicto?.preliminar ? '0 0 2px' : 0 }}>{veredicto ? veredicto.rule : 'Cargando datos…'}</p>
+            <p style={{ fontSize: 8, color: '#9CA3AF', lineHeight: 1.3, margin: veredicto?.preliminar ? '0 0 2px' : 0 }}>{veredicto ? veredicto.threshold : ''}</p>
+            {veredicto?.preliminar && (
+              <p style={{ fontSize: 8, color: '#6B7280', lineHeight: 1.3, margin: 0 }}>Lectura preliminar: {veredicto.preliminar.label}</p>
+            )}
           </div>
           {/* Hallazgos */}
           <div>
             <p style={{ fontSize: 11, fontWeight: 700, color: C.navy, margin: '0 0 10px' }}>Hallazgos principales</p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-                <span style={{ fontSize: 16, flexShrink: 0 }}>👤</span>
-                <p style={{ fontSize: 11, color: '#374151', margin: 0, lineHeight: 1.5 }}><strong>{afinidadPct}%</strong> de los perfiles laborales coinciden con el perfil de egreso.</p>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
                 <span style={{ fontSize: 16, flexShrink: 0 }}>📈</span>
-                <p style={{ fontSize: 11, color: '#374151', margin: 0, lineHeight: 1.5 }}><strong>{vacantesTotal.toLocaleString('es-CO')}</strong> vacantes analizadas en el período.</p>
+                <p style={{ fontSize: 11, color: '#374151', margin: 0, lineHeight: 1.5 }}><strong>{nVacantesMuestra.toLocaleString('es-CO')}</strong> vacantes en la muestra de mercado del programa.</p>
               </div>
               <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
                 <span style={{ fontSize: 16, flexShrink: 0 }}>⚠️</span>
-                <p style={{ fontSize: 11, color: '#374151', margin: 0, lineHeight: 1.5 }}><strong>{totalBrechas}</strong> competencias críticas no cubiertas en el currículo.</p>
+                <p style={{ fontSize: 11, color: '#374151', margin: 0, lineHeight: 1.5 }}>
+                  <strong>{criticalBrechasCount}</strong> competencias críticas no cubiertas en el currículo.
+                  <span style={{ display: 'block', fontSize: 10, color: '#9CA3AF', marginTop: 2 }}>{totalBrechas} brechas en total</span>
+                </p>
               </div>
             </div>
           </div>
@@ -1624,10 +1657,10 @@ function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, sk
         </div>
       </div>
 
-      {/* ── SECCIÓN 6 — Tendencia ────────────────────────────────────────────── */}
+      {/* ── SECCIÓN 5 — Tendencia ────────────────────────────────────────────── */}
       <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 12, padding: '16px 20px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
-          <span style={{ background: C.navy, color: '#fff', borderRadius: 6, fontSize: 11, fontWeight: 800, padding: '2px 8px' }}>6</span>
+          <span style={{ background: C.navy, color: '#fff', borderRadius: 6, fontSize: 11, fontWeight: 800, padding: '2px 8px' }}>5</span>
           <div>
             <p style={{ fontSize: 13, fontWeight: 800, color: C.navy, margin: 0 }}>¿La tendencia es favorable?</p>
             <p style={{ fontSize: 10, color: '#6B7280', margin: 0 }}>Evolución y contexto del mercado laboral</p>
@@ -1642,7 +1675,7 @@ function ViewMercadoLaboral({ prog, meta, score, nivel, coberturaPct, skills, sk
             <p style={{ fontSize: 11, fontWeight: 700, color: '#374151', margin: '0 0 10px' }}>Perspectiva del mercado</p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {[
-                { icon: '📈', text: `Demanda activa en el período analizado con ${vacantesTotal.toLocaleString('es-CO')} vacantes.` },
+                { icon: '📈', text: `Demanda activa en el período analizado con ${nVacantesMuestra.toLocaleString('es-CO')} vacantes en la muestra de mercado.` },
                 { icon: '🌐', text: 'Mayor crecimiento en sectores de tecnología, servicios profesionales y finanzas.' },
                 { icon: '🤖', text: 'Aumento en la adopción de IA y analítica avanzada como competencia transversal.' },
                 { icon: '🎯', text: `Oportunidad para perfiles con habilidades digitales y ${topMarket[0] ? displaySkill(topMarket[0].skill) : 'gestión de datos'}.` },
@@ -1797,25 +1830,30 @@ function ViewPerfiles({ programaId, coberturaPct }: ViewProps) {
 
   useEffect(() => {
     if (!programaId) return;
-    fetch(`${API}/api/programs/${programaId}/deep-analysis`)
+    const ctrl = new AbortController();
+    fetch(`${API}/api/programs/${programaId}/deep-analysis`, { signal: ctrl.signal })
       .then(r => { if (!r.ok) throw new Error(); return r.json(); })
       .then((d: DeepAnalysisData) => setDeepAnalysis(d))
-      .catch(() => setDeepAnalysis({}));
+      .catch(err => { if (err.name === 'AbortError') return; setDeepAnalysis({}); });
+    return () => ctrl.abort();
   }, [programaId]);
 
   useEffect(() => {
     if (!programaId) return;
+    let cancelled = false;
+    const ctrl = new AbortController();
+    const sig = ctrl.signal;
     setProfilesLoading(true);
     const safeArray = (url: string) =>
-      fetch(url)
+      fetch(url, { signal: sig })
         .then(r => { if (!r.ok) return []; return r.json(); })
         .then(d => Array.isArray(d) ? d : [])
-        .catch(() => []);
+        .catch(err => { if (err.name === 'AbortError') throw err; return []; });
     const safeObj = (url: string, fallback: object) =>
-      fetch(url)
+      fetch(url, { signal: sig })
         .then(r => { if (!r.ok) return fallback; return r.json(); })
         .then(d => (d && typeof d === 'object' && !Array.isArray(d)) ? d : fallback)
-        .catch(() => fallback);
+        .catch(err => { if (err.name === 'AbortError') throw err; return fallback; });
     Promise.all([
       safeArray(`${API}/api/programas/${programaId}/perfiles-ocupacionales`),
       safeObj(`${API}/api/programas/${programaId}/perfiles-kpis`, { total_ofertas: 0, total_perfiles: 0, total_skills: 0 }),
@@ -1823,6 +1861,7 @@ function ViewPerfiles({ programaId, coberturaPct }: ViewProps) {
       safeArray(`${API}/api/programas/${programaId}/ciudades`),
       safeArray(`${API}/api/programas/${programaId}/tendencia-mensual`),
     ]).then(([profs, kpiData, secs, cities, trend]) => {
+      if (cancelled) return;
       setProfiles(profs as OccupationalProfile[]);
       setKpis(kpiData as ProfileKpis);
       setSectores(secs as SectorItem[]);
@@ -1833,17 +1872,20 @@ function ViewPerfiles({ programaId, coberturaPct }: ViewProps) {
         if (prev && profs.some((p: OccupationalProfile) => p.perfil === prev)) return prev;
         return profs[0]?.perfil ?? null;
       });
-    }).catch(() => { setProfiles([]); setProfilesLoading(false); });
+    }).catch(err => { if (err.name === 'AbortError') return; setProfiles([]); setProfilesLoading(false); });
+    return () => { cancelled = true; ctrl.abort(); };
   }, [programaId]);
 
   useEffect(() => {
     if (!programaId || !selectedPerfil) return;
+    const ctrl = new AbortController();
     setProfileSkills(null);
     const p = new URLSearchParams({ perfil: selectedPerfil });
-    fetch(`${API}/api/programas/${programaId}/perfil-skills?${p}`)
+    fetch(`${API}/api/programas/${programaId}/perfil-skills?${p}`, { signal: ctrl.signal })
       .then(r => r.json())
       .then((d: ProfileSkill[]) => setProfileSkills(d))
-      .catch(() => setProfileSkills([]));
+      .catch(err => { if (err.name === 'AbortError') return; setProfileSkills([]); });
+    return () => ctrl.abort();
   }, [programaId, selectedPerfil]);
 
   const groupedSkills = useMemo<Record<string, ProfileSkill[]> | null>(() => {
@@ -2153,6 +2195,14 @@ interface DeepDebilidad {
   hallazgo: string;
   impacto: 'alto' | 'medio' | 'bajo';
   recomendacion: string;
+  // Added in v2: enrichment fields (absent in rows persisted before this change)
+  origen?: 'mercado' | 'criterio_experto';
+  terminos_clave?: string[];
+  evidencia_mercado?: {
+    frecuencia: number;
+    pct_vacantes: number;
+    n_matches: number;
+  } | null;
 }
 
 interface DeepRecomendacion {
@@ -2270,16 +2320,17 @@ const INF = {
   border: '#E5E7EB',
 } as const;
 
-function ViewPrograma({ programaId }: ViewProps) {
+function ViewPrograma({ programaId, skills, coberturaPct }: ViewProps) {
   const [data, setData]       = useState<DeepAnalysis | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState(false);
 
   useEffect(() => {
+    const ctrl = new AbortController();
     setLoading(true);
     setError(false);
     setData(null);
-    fetch(`${API}/api/programs/${programaId}/deep-analysis`)
+    fetch(`${API}/api/programs/${programaId}/deep-analysis`, { signal: ctrl.signal })
       .then(r => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json();
@@ -2288,7 +2339,8 @@ function ViewPrograma({ programaId }: ViewProps) {
         setData(json.analysis_json ?? json.analysis ?? json);
         setLoading(false);
       })
-      .catch(() => { setError(true); setLoading(false); });
+      .catch(err => { if (err.name === 'AbortError') return; setError(true); setLoading(false); });
+    return () => ctrl.abort();
   }, [programaId]);
 
   if (loading) return <div style={{ padding: 24 }}><Spinner /></div>;
@@ -2412,7 +2464,7 @@ function ViewPrograma({ programaId }: ViewProps) {
         <SectionLabel n="1" q1="¿Qué se" q2="analizó?" />
         <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 1, background: D.border }}>
           {([
-            { icon: <IconClipboardList size={20} color={D.white} />, value: uniqueAsignaturas, label: 'Asignaturas\nanalizadas' },
+            { icon: <IconClipboardList size={20} color={D.white} />, value: uniqueAsignaturas, label: 'Asignaturas\ncitadas en el análisis' },
             { icon: <IconSchool        size={20} color={D.white} />, value: totalElementos,    label: 'Elementos\ncurriculares' },
             { icon: <IconListCheck     size={20} color={D.white} />, value: 5,                  label: 'Categorías' },
             { icon: <IconAward         size={20} color={D.white} />, value: coherencia,         label: 'Coherencia\ncurricular', hi: true },
@@ -2546,6 +2598,31 @@ function ViewPrograma({ programaId }: ViewProps) {
                       {d.hallazgo}
                     </span>
                   </div>
+                  {/* Origin badge — only rendered when enrichment fields are present */}
+                  {(d.evidencia_mercado != null || d.origen != null) && (
+                    <div style={{ marginBottom: 5 }}>
+                      {d.evidencia_mercado
+                        ? (
+                          <span style={{
+                            display: 'inline-block', fontSize: 8.5, fontWeight: 700, letterSpacing: 0.2,
+                            padding: '2px 6px', borderRadius: 4,
+                            background: '#D1FAE5', color: '#065F46',
+                          }}>
+                            Respaldado por mercado · {d.evidencia_mercado.pct_vacantes}% de vacantes
+                          </span>
+                        )
+                        : (
+                          <span style={{
+                            display: 'inline-block', fontSize: 8.5, fontWeight: 600, letterSpacing: 0.2,
+                            padding: '2px 6px', borderRadius: 4,
+                            background: '#F3F4F6', color: '#6B7280',
+                          }}>
+                            Criterio experto (IA)
+                          </span>
+                        )
+                      }
+                    </div>
+                  )}
                   <p style={{ fontSize: 9.5, color: D.muted, margin: 0, lineHeight: 1.45 }}>
                     {d.recomendacion}
                   </p>
@@ -2589,6 +2666,35 @@ function ViewPrograma({ programaId }: ViewProps) {
           )}
         </div>
       </div>
+
+      {/* ── Mapa de pertinencia curricular ── */}
+      {(skills?.matriz_completa ?? []).length > 0 && (
+        <div style={{ padding: '14px 16px', borderTop: `1px solid ${D.border}` }}>
+          <p style={{ fontSize: 13, fontWeight: 700, color: D.ink, margin: '0 0 4px' }}>Mapa de pertinencia curricular</p>
+          <p style={{ fontSize: 10, color: D.muted, margin: '0 0 10px' }}>
+            Cobertura curricular {coberturaPct}% · Skills críticas en rojo
+          </p>
+          <BrechasScatter
+            matriz={skills!.matriz_completa!}
+            criticasSet={new Set((skills?.brechas_criticas ?? []).map(b => b.skill.toLowerCase()))}
+          />
+        </div>
+      )}
+
+      {/* ── Competencias transversales del mercado ── */}
+      {(skills?.transversales ?? []).length > 0 && (
+        <div style={{ padding: '14px 16px', borderTop: `1px solid ${D.border}` }}>
+          <p style={{ fontSize: 13, fontWeight: 700, color: D.ink, margin: '0 0 10px' }}>Competencias transversales del mercado</p>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {skills!.transversales!.map(t => (
+              <span key={t.skill} style={{ fontSize: 11, fontWeight: 500, color: D.text, background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 20, padding: '4px 12px' }}>
+                {t.skill}
+                <span style={{ fontSize: 9, color: D.mutedD, marginLeft: 5 }}>{t.frecuencia_mercado}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* ── Footer nota metodológica ── */}
       <div style={{ padding: '8px 16px 12px', borderTop: `1px solid ${D.border}`, display: 'flex', alignItems: 'flex-start', gap: 7 }}>
@@ -2951,22 +3057,10 @@ function MiniDonut({ pct, color = '#3B82F6' }: { pct: number; color?: string }) 
   );
 }
 
-function SparkBars({ color, bars = [4, 6, 5, 8, 6, 9, 7] }: { color: string; bars?: number[] }) {
-  const max = 9, h = 28;
-  return (
-    <svg width={56} height={h + 4} style={{ opacity: 0.65, flexShrink: 0 }}>
-      {bars.map((v, i) => {
-        const bh = Math.round((v / max) * h);
-        return <rect key={i} x={i * 8} y={h - bh} width={5} height={bh} rx={2} fill={color} />;
-      })}
-    </svg>
-  );
-}
-
 // ─── BrechasScatter ───────────────────────────────────────────────────────────
 const UMBRAL_BIEN_CUBIERTA = 2; // oferta_programa >= 2 → skill cubierta por ≥2 asignaturas
 
-export function computeScatterGroups(matriz: MatrizSkill[], topThirdDemand: number) {
+export function computeScatterGroups(matriz: MatrizSkill[], criticasSet: Set<string>) {
   const groups = {
     verde:    [] as { x: number; y: number; skill: string }[],
     amarillo: [] as { x: number; y: number; skill: string }[],
@@ -2974,12 +3068,13 @@ export function computeScatterGroups(matriz: MatrizSkill[], topThirdDemand: numb
     gris:     [] as { x: number; y: number; skill: string }[],
   };
   for (const m of matriz) {
+    if (m.tipo === 'solo_programa') continue;
     const pt = { x: m.demanda_mercado, y: m.oferta_programa, skill: m.skill };
     if (m.demanda_mercado > 0 && m.oferta_programa >= UMBRAL_BIEN_CUBIERTA) {
       groups.verde.push(pt);
     } else if (m.demanda_mercado > 0 && m.oferta_programa > 0 && m.oferta_programa < UMBRAL_BIEN_CUBIERTA) {
       groups.amarillo.push(pt);
-    } else if (m.demanda_mercado > 0 && m.oferta_programa === 0 && topThirdDemand > 0 && m.demanda_mercado >= topThirdDemand) {
+    } else if (m.demanda_mercado > 0 && m.oferta_programa === 0 && criticasSet.has(m.skill.toLowerCase())) {
       groups.rojo.push(pt);
     } else {
       groups.gris.push(pt);
@@ -2996,8 +3091,8 @@ const SCATTER_CATS = {
 } as const;
 type SCKey = keyof typeof SCATTER_CATS;
 
-function BrechasScatter({ matriz, topThirdDemand }: { matriz: MatrizSkill[]; topThirdDemand: number }) {
-  const groups = computeScatterGroups(matriz, topThirdDemand);
+function BrechasScatter({ matriz, criticasSet }: { matriz: MatrizSkill[]; criticasSet: Set<string> }) {
+  const groups = computeScatterGroups(matriz, criticasSet);
 
   const datasets = (Object.keys(SCATTER_CATS) as SCKey[]).map(k => ({
     label: SCATTER_CATS[k].label,
@@ -3018,7 +3113,7 @@ function BrechasScatter({ matriz, topThirdDemand }: { matriz: MatrizSkill[]; top
     },
     scales: {
       x: { title: { display: true, text: 'Demanda del mercado (percentil)', font: { size: 10 }, color: '#9CA3AF' }, grid: { color: '#E5E7EB', borderDash: [4, 4] }, ticks: { font: { size: 10 }, color: '#9CA3AF' } },
-      y: { title: { display: true, text: 'Cobertura en el currículo (%)', font: { size: 10 }, color: '#9CA3AF' }, grid: { color: '#F3F4F6' }, ticks: { font: { size: 10 }, color: '#9CA3AF' } },
+      y: { title: { display: true, text: 'Asignaturas que la cubren (n)', font: { size: 10 }, color: '#9CA3AF' }, grid: { color: '#F3F4F6' }, ticks: { font: { size: 10 }, color: '#9CA3AF' } },
     },
   };
 
@@ -3026,11 +3121,11 @@ function BrechasScatter({ matriz, topThirdDemand }: { matriz: MatrizSkill[]; top
     <div>
       <div style={{ position: 'relative' }}>
         <div style={{ position: 'absolute', top: 4, left: '8%', zIndex: 1, pointerEvents: 'none' }}>
-          <div style={{ fontSize: 11, fontWeight: 700, color: '#374151', lineHeight: 1.2 }}>Consolidar</div>
+          <div style={{ fontSize: 11, fontWeight: 700, color: '#374151', lineHeight: 1.2 }}>Revisar vigencia</div>
           <div style={{ fontSize: 9, color: '#9CA3AF' }}>Alta cobertura, baja demanda</div>
         </div>
         <div style={{ position: 'absolute', top: 4, left: '58%', zIndex: 1, pointerEvents: 'none' }}>
-          <div style={{ fontSize: 11, fontWeight: 700, color: '#374151', lineHeight: 1.2 }}>Actualizar</div>
+          <div style={{ fontSize: 11, fontWeight: 700, color: '#374151', lineHeight: 1.2 }}>Mantener</div>
           <div style={{ fontSize: 9, color: '#9CA3AF' }}>Alta cobertura, alta demanda</div>
         </div>
         <div style={{ position: 'absolute', bottom: 28, left: '8%', zIndex: 1, pointerEvents: 'none' }}>
@@ -3038,7 +3133,7 @@ function BrechasScatter({ matriz, topThirdDemand }: { matriz: MatrizSkill[]; top
           <div style={{ fontSize: 9, color: '#9CA3AF' }}>Baja cobertura, baja demanda</div>
         </div>
         <div style={{ position: 'absolute', bottom: 28, left: '58%', zIndex: 1, pointerEvents: 'none' }}>
-          <div style={{ fontSize: 11, fontWeight: 700, color: '#374151', lineHeight: 1.2 }}>Diferenciar</div>
+          <div style={{ fontSize: 11, fontWeight: 700, color: '#374151', lineHeight: 1.2 }}>Incorporar</div>
           <div style={{ fontSize: 9, color: '#9CA3AF' }}>Baja cobertura, alta demanda</div>
         </div>
         <div style={{ height: 280 }}>
@@ -3057,635 +3152,12 @@ function BrechasScatter({ matriz, topThirdDemand }: { matriz: MatrizSkill[]; top
   );
 }
 
-function ViewBrechas({ skills, coberturaPct, dataPobre }: ViewProps) {
-  if (dataPobre) return <div style={{ padding: 24, background: '#F5F1E8', minHeight: '100%' }}><ExplorandoMsg /></div>;
-  if (!skills)   return <div style={{ padding: 24, background: '#F5F1E8', minHeight: '100%' }}><Spinner /></div>;
-
-  const rawBrechas = skills.brechas.filter(b => !isNoiseSkill(b.skill));
-
-  if (rawBrechas.length === 0) return (
-    <div style={{ padding: 24, background: '#F5F1E8', minHeight: '100%' }}>
-      <div style={{ background: '#D1FAE5', border: '1px solid #6EE7B7', borderRadius: 12, padding: '24px', textAlign: 'center' }}>
-        <p style={{ fontSize: 15, fontWeight: 700, color: '#065F46' }}>✓ Sin brechas críticas identificadas</p>
-        <p style={{ fontSize: 12, color: '#059669', margin: '6px 0 0' }}>El programa cubre las principales skills del mercado.</p>
-      </div>
-    </div>
-  );
-
-  const sorted = [...rawBrechas].sort((a, b) => (b.frecuencia_mercado ?? 0) - (a.frecuencia_mercado ?? 0));
-  const bycat: Record<SkillCat, Brecha[]> = { herramienta: [], competencia: [], habilidad: [], otro: [] };
-  for (const b of sorted) bycat[classifySkill(b.skill)].push(b);
-
-  const topThirdIdx = Math.max(0, Math.floor(sorted.length * 2 / 3));
-  const topThirdThreshold = sorted[topThirdIdx]?.frecuencia_mercado ?? 0;
-  const brechasAlta = sorted.filter(b => (b.frecuencia_mercado ?? 0) > topThirdThreshold);
-
-  const matriz = skills.matriz_completa ?? [];
-  const skillsAnalizadas = matriz.length || rawBrechas.length + skills.fortalezas.length;
-  const wellCovered = skills.fortalezas.length;
-  const topBrechas = sorted.slice(0, 4);
-  const topBrecha = sorted[0];
-
-  const demandsSorted = [...matriz.map(m => m.demanda_mercado)].sort((a, b) => a - b);
-  const scatterTopThird = demandsSorted[Math.floor(demandsSorted.length * 2 / 3)] ?? 1;
-
-  // 4-category totals for stacked bar (verified: sum = matriz.length)
-  const scatterGroups = computeScatterGroups(matriz, scatterTopThird);
-  const catCounts = [
-    { key: 'verde',    label: 'Bien cubierta',    color: '#0ca30c', count: scatterGroups.verde.length },
-    { key: 'amarillo', label: 'Cobertura parcial', color: '#D97706', count: scatterGroups.amarillo.length },
-    { key: 'rojo',     label: 'Brecha crítica',    color: '#d03b3b', count: scatterGroups.rojo.length },
-    { key: 'gris',     label: 'Baja relevancia',   color: '#898781', count: scatterGroups.gris.length },
-  ];
-  const catTotal = catCounts.reduce((s, c) => s + c.count, 0);
-
-  const PRIORITY_DESCS = [
-    'Mayor brecha y alta demanda del mercado.',
-    'Brecha amplia que impacta la empleabilidad.',
-    'Déficit relevante en cobertura actual.',
-    'Demanda creciente en el mercado laboral.',
-  ];
-
-  const CAT_ICONS_SM: Record<SkillCat, React.ReactNode> = {
-    herramienta: <IconTool size={14} />,
-    competencia: <IconSchool size={14} />,
-    habilidad:   <IconUser size={14} />,
-    otro:        <IconListCheck size={14} />,
-  };
-  const CAT_ICONS_LG: Record<SkillCat, React.ReactNode> = {
-    herramienta: <IconBriefcase size={22} />,
-    competencia: <IconSchool size={22} />,
-    habilidad:   <IconUser size={22} />,
-    otro:        <IconChartBar size={22} />,
-  };
-
-  const PRIORITY_ICON_BG = ['#5C1A1A', '#5C1A1A', '#78500A', '#0D2158'];
-
-  const BG = '#F5F1E8';
-  const CARD = '#FFFFFF';
-
-  return (
-    <div className="flex flex-col gap-4 lg:h-full lg:overflow-y-auto" style={{ padding: '20px 24px', background: BG }}>
-
-      {/* ── Header ── */}
-      <div style={{ flexShrink: 0 }}>
-        <h1 style={{ fontSize: 24, fontWeight: 800, color: C.navy, margin: '0 0 3px' }}>Brechas curriculares</h1>
-        <p style={{ fontSize: 12, color: '#6B7280', margin: 0 }}>Resumen ejecutivo para la toma de decisiones académicas</p>
-      </div>
-
-      {/* ── KPI row ── */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3" style={{ flexShrink: 0 }}>
-        {/* Card 1: Alineación with formula tooltip */}
-        <div style={{ background: CARD, borderRadius: 12, border: `1px solid ${C.border}`, padding: '16px 20px', display: 'flex', alignItems: 'center', gap: 14 }}>
-          <div style={{ width: 58, height: 58, borderRadius: '50%', background: C.navy, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#FFFFFF', flexShrink: 0 }}>
-            <IconTarget size={28} />
-          </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 11, color: '#6B7280', marginBottom: 2 }}>Alineación curricular</div>
-            <div style={{ fontSize: 34, fontWeight: 800, color: C.navy, lineHeight: 1 }}>{coberturaPct}%</div>
-            <div
-              title="Skills del mercado con cobertura en el programa ÷ total de skills del mercado × 100"
-              style={{ fontSize: 9, color: '#9CA3AF', marginTop: 3, lineHeight: 1.3, cursor: 'help' }}
-            >
-              Skills cubiertas / total mercado ⓘ
-            </div>
-          </div>
-          <SparkBars color="#3B82F6" bars={[4, 5, 6, 7, 6, 8, 7]} />
-        </div>
-        {/* Cards 2-4 */}
-        {([
-          { label: 'Competencias analizadas', value: skillsAnalizadas,   Icon: IconClipboardList, iconBg: '#78500A', barColor: '#B7791F', bars: [3, 5, 4, 7, 5, 8, 6] as number[] },
-          { label: 'Brechas críticas',        value: brechasAlta.length, Icon: IconAlertTriangle, iconBg: '#7A1010', barColor: '#EF4444', bars: [7, 5, 8, 6, 4, 7, 5] as number[] },
-          { label: 'Fortalezas consolidadas', value: wellCovered,        Icon: IconCircleCheck,   iconBg: '#0D5C2E', barColor: '#22C55E', bars: [5, 6, 7, 5, 8, 7, 9] as number[] },
-        ] as const).map(({ label, value, Icon, iconBg, barColor, bars }) => (
-          <div key={label} style={{ background: CARD, borderRadius: 12, border: `1px solid ${C.border}`, padding: '16px 20px', display: 'flex', alignItems: 'center', gap: 14 }}>
-            <div style={{ width: 58, height: 58, borderRadius: '50%', background: iconBg, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#FFFFFF', flexShrink: 0 }}>
-              <Icon size={28} />
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 11, color: '#6B7280', marginBottom: 2 }}>{label}</div>
-              <div style={{ fontSize: 34, fontWeight: 800, color: C.navy, lineHeight: 1 }}>{value}</div>
-            </div>
-            <SparkBars color={barColor} bars={bars as number[]} />
-          </div>
-        ))}
-      </div>
-
-      {/* ── Two-column body ── */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_300px] gap-4" style={{ flexShrink: 0 }}>
-
-        {/* LEFT: Estado de alineación + Categorías + Scatter */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-
-          {/* Stacked bar: Estado de la alineación curricular */}
-          {catTotal > 0 && (
-            <div style={{ background: CARD, borderRadius: 12, border: `1px solid ${C.border}`, padding: '14px 16px' }}>
-              <p style={{ fontSize: 12, fontWeight: 700, color: '#374151', margin: '0 0 10px' }}>
-                Estado de la alineación curricular
-                <span style={{ fontSize: 10, fontWeight: 400, color: '#9CA3AF', marginLeft: 8 }}>
-                  {catTotal} skills analizadas
-                </span>
-              </p>
-              <div style={{ display: 'flex', height: 18, borderRadius: 6, overflow: 'hidden', gap: 1 }}>
-                {catCounts.map(c => c.count > 0 && (
-                  <div
-                    key={c.key}
-                    style={{ flex: c.count, background: c.color, minWidth: 2 }}
-                    title={`${c.label}: ${c.count} skills (${Math.round(c.count / catTotal * 100)}%)`}
-                  />
-                ))}
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px 14px', marginTop: 8 }}>
-                {catCounts.map(c => (
-                  <div key={c.key} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                    <div style={{ width: 8, height: 8, borderRadius: 2, background: c.color, flexShrink: 0 }} />
-                    <span style={{ fontSize: 10, color: '#6B7280' }}>
-                      {c.label}: <b style={{ color: '#374151' }}>{c.count}</b>
-                      <span style={{ color: '#9CA3AF' }}> ({Math.round(c.count / catTotal * 100)}%)</span>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <p style={{ fontSize: 13, fontWeight: 700, color: '#374151', margin: 0 }}>Composición de brechas</p>
-
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            {(['herramienta', 'competencia', 'habilidad', 'otro'] as SkillCat[]).map(cat => {
-              const m = CAT_META[cat];
-              const items = bycat[cat];
-              return (
-                <div key={cat} style={{ background: CARD, borderRadius: 12, border: `1px solid ${C.border}`, padding: '14px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                    <div style={{ width: 28, height: 28, borderRadius: '50%', background: `${m.bar}1A`, display: 'flex', alignItems: 'center', justifyContent: 'center', color: m.color, flexShrink: 0 }}>
-                      {CAT_ICONS_SM[cat]}
-                    </div>
-                    <span style={{ fontSize: 12, fontWeight: 700, color: '#374151', flex: 1 }}>{m.label}</span>
-                    <span style={{ fontSize: 10, color: '#6B7280', fontWeight: 600, whiteSpace: 'nowrap' }}>{items.length} brechas</span>
-                  </div>
-                  {items.length === 0 ? (
-                    <p style={{ fontSize: 11, color: '#9CA3AF', fontStyle: 'italic', margin: 0 }}>Sin brechas</p>
-                  ) : (
-                    <SkillBarList
-                      items={items.slice(0, 10).map(b => ({ label: displaySkill(b.skill), value: b.frecuencia_mercado ?? 0, rawSkill: b.skill }))}
-                      color={m.bar}
-                      valueLabel="vacantes"
-                    />
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          {matriz.length > 0 && (
-            <div style={{ background: CARD, borderRadius: 12, border: `1px solid ${C.border}`, padding: '16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                <p style={{ fontSize: 13, fontWeight: 700, color: '#374151', margin: 0 }}>Mapa de pertinencia curricular</p>
-                <span style={{ fontSize: 11, fontWeight: 700, color: '#16A34A' }}>{skillsAnalizadas} skills</span>
-              </div>
-              <BrechasScatter matriz={matriz} topThirdDemand={scatterTopThird} />
-            </div>
-          )}
-        </div>
-
-        {/* RIGHT: Agenda prioritaria + Decisión */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <p style={{ fontSize: 13, fontWeight: 700, color: '#374151', margin: 0 }}>Agenda prioritaria</p>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {topBrechas.map((b, i) => {
-              const isCritica = i < 2;
-              const cat = classifySkill(b.skill);
-              return (
-                <div key={b.skill} style={{ background: CARD, borderRadius: 12, border: `1px solid ${C.border}`, padding: '14px' }}>
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-                    <div style={{ width: 44, height: 44, borderRadius: '50%', background: PRIORITY_ICON_BG[i] ?? PRIORITY_ICON_BG[3], display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#FFFFFF', flexShrink: 0 }}>
-                      {CAT_ICONS_LG[cat]}
-                    </div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 13, fontWeight: 700, color: C.navy, marginBottom: 2 }}>{displaySkill(b.skill)}</div>
-                      <div style={{ fontSize: 11, color: '#6B7280', marginBottom: 8 }}>{PRIORITY_DESCS[i] ?? PRIORITY_DESCS[3]}</div>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span style={{ fontSize: 9, color: '#9CA3AF', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Prioridad</span>
-                        <span style={{ fontSize: 10, fontWeight: 700, borderRadius: 4, padding: '3px 10px', background: isCritica ? '#DC2626' : '#D97706', color: '#FFFFFF', letterSpacing: '0.06em', textTransform: 'uppercase' as const }}>
-                          {isCritica ? 'CRÍTICA' : 'ALTA'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {topBrecha && (
-            <div style={{ background: '#F2EDD6', border: '1px solid #C9B96A', borderRadius: 12, padding: '16px', marginTop: 4 }}>
-              <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
-                <div style={{ width: 44, height: 44, borderRadius: '50%', background: '#E0D4A0', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#7A5E10', flexShrink: 0 }}>
-                  <IconTarget size={22} />
-                </div>
-                <div>
-                  <p style={{ fontSize: 11, fontWeight: 700, color: '#7A5E10', margin: '0 0 5px', letterSpacing: '0.03em' }}>Decisión recomendada</p>
-                  <p style={{ fontSize: 12, fontWeight: 600, color: C.navy, margin: 0, lineHeight: 1.6 }}>
-                    Priorizar la actualización de {displaySkill(topBrechas[0]?.skill ?? '')}
-                    {topBrechas[1] ? ` y ${displaySkill(topBrechas[1].skill)}` : ''} en el próximo comité curricular.
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* ── Fortalezas diferenciadoras ── */}
-      {skills.exclusivas_programa.length > 0 && (
-        <div style={{ flexShrink: 0, paddingTop: 4 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 12, fontWeight: 700, color: '#374151', whiteSpace: 'nowrap', borderRight: `1px solid ${C.border}`, paddingRight: 16 }}>Fortalezas diferenciadoras</span>
-            {[...skills.exclusivas_programa].sort((a, b) => b.cobertura - a.cobertura).slice(0, 8).map(e => (
-              <span key={e.skill} style={{ fontSize: 12, color: C.navy, border: `1.5px solid ${C.navy}`, borderRadius: 20, padding: '5px 16px', fontWeight: 600, background: 'transparent' }}>{displaySkill(e.skill)}</span>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-
-// ─── Empleos wizard steps ────────────────────────────────────────────────────
-const EMPLEO_STEPS = [
-  { n: 1, Icon: IconSearch,          title: 'Total de oportunidades',     sub: 'Ver el universo de vacantes'     },
-  { n: 2, Icon: IconUsers,           title: 'Familias ocupacionales',     sub: 'Conocer su distribución'         },
-  { n: 3, Icon: IconBuilding,        title: 'Cargos y empresas',          sub: 'Explorar las principales opciones' },
-  { n: 4, Icon: IconListCheck,       title: 'Requisitos de las vacantes', sub: 'Identificar lo más solicitado'   },
-  { n: 5, Icon: IconFileDescription, title: 'Detalle de la oferta',       sub: 'Revisar cada vacante'            },
-];
-
-// ── Score legend tiers ───────────────────────────────────────────────────────
-const SCORE_TIERS = [
-  { label: 'Alta',     min: 70, max: 100, color: '#059669', bg: '#D1FAE5', textColor: '#065F46' },
-  { label: 'Moderada', min: 40, max: 69,  color: '#D97706', bg: '#FEF3C7', textColor: '#92400E' },
-  { label: 'Baja',     min: 0,  max: 39,  color: '#DC2626', bg: '#FEE2E2', textColor: '#991B1B' },
-] as const;
-
-function scoreTier(score: number) {
-  return SCORE_TIERS.find(t => score >= t.min && score <= t.max) ?? SCORE_TIERS[1];
-}
-
-function ViewEmpleos({ summary, totales, top_matches }: ViewProps) {
-  const top10 = top_matches.slice(0, 10);
-
-  // ── KPI derivations ──────────────────────────────────────────────────────
-  const vacantesCompatibles = totales.empleos_compatibles;
-  const vacantesPriorizadas = top10.length;
-  const mayorCoincidencia   = top10.length > 0 ? Math.round(Math.max(...top10.map(m => m.score))) : 0;
-  const promedioTop10       = top10.length > 0
-    ? Math.round((top10.reduce((s, m) => s + m.score, 0) / top10.length) * 10) / 10
-    : 0;
-  const EMPRESA_ANONIMA = new Set([
-    'importante empresa del sector',
-    'sin empresa',
-    '(sin empresa)',
-    'confidencial',
-    'empresa confidencial',
-  ]);
-  const isAnonima = (e: string) => EMPRESA_ANONIMA.has(e.trim().toLowerCase());
-  const empresasTop10     = new Set(top10.map(m => m.empresa).filter(e => e && !isAnonima(e))).size;
-  const ofertasAnonimas   = top10.filter(m => !m.empresa || isAnonima(m.empresa)).length;
-
-  // ── Familia ocupacional — cobertura ──────────────────────────────────────
-  const conFamilia    = top10.filter(m => m.familia && m.familia.trim() !== '').length;
-  const pctFamilia    = top10.length > 0 ? Math.round((conFamilia / top10.length) * 100) : 0;
-  const familiaRows   = (() => {
-    const counts: Record<string, number> = {};
-    top10.forEach(m => {
-      const f = (m.familia ?? '').trim();
-      if (f) counts[f] = (counts[f] ?? 0) + 1;
-    });
-    return Object.entries(counts)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 10);
-  })();
-  const familiaMax = familiaRows.length > 0 ? familiaRows[0][1] : 1;
-
-  // ── Score distribution — buckets of 5 pts ────────────────────────────────
-  const scoreBuckets = (() => {
-    if (top10.length === 0) return [] as { label: string; count: number; color: string }[];
-    const counts: Record<number, number> = {};
-    top10.forEach(m => {
-      const bucket = Math.floor(m.score / 5) * 5;
-      counts[bucket] = (counts[bucket] ?? 0) + 1;
-    });
-    return Object.entries(counts)
-      .map(([b, cnt]) => {
-        const lo = Number(b);
-        const tier = scoreTier(lo + 2);
-        return { label: `${lo}–${lo + 4} pts`, count: cnt, color: tier.color };
-      })
-      .sort((a, b) => {
-        const loA = parseInt(a.label);
-        const loB = parseInt(b.label);
-        return loB - loA;
-      });
-  })();
-  const scoreMax = scoreBuckets.length > 0 ? Math.max(...scoreBuckets.map(b => b.count)) : 1;
-
-  // ── Nota de contexto dinámica ─────────────────────────────────────────────
-  const contextNote = (() => {
-    if (top10.length === 0) return null;
-    const tiers = top10.map(m => scoreTier(m.score).label);
-    const unique = new Set(tiers);
-    if (unique.size === 1) {
-      const tier = scoreTier(top10[0].score);
-      return `Todas las ofertas priorizadas presentan coincidencia ${tier.label.toLowerCase()}; ninguna supera ${mayorCoincidencia}/100.`;
-    }
-    return null;
-  })();
-
-  // ── Date formatting ──────────────────────────────────────────────────────
-  const corteLabel = (() => {
-    if (!summary.fecha) return '';
-    const d = new Date(summary.fecha + 'T00:00:00');
-    return d.toLocaleDateString('es-CO', { month: 'long', year: 'numeric' });
-  })();
-
-  const kpis = [
-    {
-      icon: <IconBriefcase size={26} />,
-      value: vacantesCompatibles,
-      label: 'Vacantes compatibles',
-      desc: 'Ofertas relacionadas con el perfil',
-      accent: C.navy,
-      accentBg: '#EEF2FF',
-    },
-    {
-      icon: <IconTrophy size={26} />,
-      value: vacantesPriorizadas,
-      label: 'Vacantes priorizadas',
-      desc: 'Ofertas con mayor coincidencia',
-      accent: '#7C3AED',
-      accentBg: '#F5F3FF',
-    },
-    {
-      icon: <IconTarget size={26} />,
-      value: `${mayorCoincidencia}/100`,
-      label: 'Mayor coincidencia',
-      desc: 'Mejor resultado entre vacante y perfil',
-      accent: '#D97706',
-      accentBg: '#FEF3C7',
-    },
-    {
-      icon: <IconChartBar size={26} />,
-      value: `${promedioTop10}/100`,
-      label: 'Promedio Top 10',
-      desc: 'Coincidencia promedio del ranking',
-      accent: '#D97706',
-      accentBg: '#FEF3C7',
-    },
-    {
-      icon: <IconBuilding size={26} />,
-      value: empresasTop10,
-      label: 'Empresas / Fuentes Top 10',
-      desc: ofertasAnonimas > 0
-        ? `Empresas identificadas + ${ofertasAnonimas} de empleador no revelado`
-        : 'Organizaciones o fuentes diferentes',
-      accent: '#065F46',
-      accentBg: '#D1FAE5',
-    },
-  ];
-
-  // ── Estado 0: sin matches ─────────────────────────────────────────────────
-  const emptyState = top_matches.length === 0;
-
-  return (
-    <div className="flex flex-col gap-4 lg:h-full lg:overflow-y-auto" style={{ padding: '20px 24px' }}>
-
-      {/* ── Header ─────────────────────────────────────────────────────────── */}
-      <div style={{ flexShrink: 0 }}>
-        <h1 style={{ fontSize: 18, fontWeight: 800, color: C.navy, margin: '0 0 2px' }}>
-          Desglose de vacantes compatibles
-        </h1>
-        <p style={{ fontSize: 12, color: '#6B7280', margin: '0 0 4px' }}>
-          Composición de la demanda laboral relacionada con el perfil de egreso
-        </p>
-        <p style={{ fontSize: 11, color: '#9CA3AF', margin: 0 }}>
-          <span style={{ fontWeight: 600, color: C.navy }}>{vacantesCompatibles}</span> vacantes con solapamiento de habilidades
-          {corteLabel && <> · Corte: <span style={{ fontWeight: 600 }}>{corteLabel}</span></>}
-        </p>
-      </div>
-
-      {/* ── Wizard navigation ──────────────────────────────────────────────── */}
-      <div style={{
-        display: 'flex', gap: 0, background: '#fff',
-        border: `1px solid ${C.border}`, borderRadius: 12, overflow: 'hidden', flexShrink: 0,
-      }}>
-        {EMPLEO_STEPS.map((step, idx) => (
-          <div key={step.n} style={{
-            flex: 1, display: 'flex', alignItems: 'center', gap: 10,
-            padding: '10px 14px',
-            borderRight: idx < EMPLEO_STEPS.length - 1 ? `1px solid ${C.border}` : 'none',
-            background: step.n === 1 ? '#EEF2FF' : '#fff',
-          }}>
-            <div style={{
-              width: 32, height: 32, borderRadius: '50%', flexShrink: 0,
-              background: step.n === 1 ? C.navy : '#E5E7EB',
-              color: step.n === 1 ? '#fff' : '#6B7280',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: 13, fontWeight: 800,
-            }}>
-              {step.n}
-            </div>
-            <div style={{ minWidth: 0 }}>
-              <p style={{ fontSize: 11, fontWeight: 700, color: step.n === 1 ? C.navy : '#374151', margin: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {step.title}
-              </p>
-              <p style={{ fontSize: 9, color: '#9CA3AF', margin: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {step.sub}
-              </p>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* ── Estado 0: sin datos analizados ─────────────────────────────────── */}
-      {emptyState ? (
-        <div style={{
-          background: '#F9FAFB', borderRadius: 12, border: `1px solid ${C.border}`,
-          padding: '32px 24px', display: 'flex', flexDirection: 'column',
-          alignItems: 'center', gap: 12, flexShrink: 0,
-        }}>
-          <div style={{
-            width: 52, height: 52, borderRadius: '50%', background: '#E5E7EB',
-            display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#9CA3AF',
-          }}>
-            <IconBriefcase size={26} />
-          </div>
-          <div style={{ textAlign: 'center' }}>
-            <p style={{ fontSize: 14, fontWeight: 700, color: '#374151', margin: '0 0 4px' }}>
-              Aún no hay vacantes analizadas para este programa
-            </p>
-            <p style={{ fontSize: 12, color: '#6B7280', margin: 0 }}>
-              El análisis de compatibilidad laboral estará disponible cuando se procese el microcurrículo.
-            </p>
-          </div>
-        </div>
-      ) : (
-        <>
-          {/* ── KPI cards ──────────────────────────────────────────────────── */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 12, flexShrink: 0 }}>
-            {kpis.map(kpi => (
-              <div key={kpi.label} style={{
-                background: '#fff', borderRadius: 12, border: `1px solid ${C.border}`,
-                padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 8,
-              }}>
-                <div style={{
-                  width: 44, height: 44, borderRadius: 10, background: kpi.accentBg,
-                  color: kpi.accent, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                }}>
-                  {kpi.icon}
-                </div>
-                <div>
-                  <p style={{ fontSize: 28, fontWeight: 800, color: kpi.accent, margin: 0, lineHeight: 1 }}>
-                    {kpi.value}
-                  </p>
-                  <p style={{ fontSize: 10, fontWeight: 700, color: '#374151', margin: '4px 0 2px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    {kpi.label}
-                  </p>
-                  <p style={{ fontSize: 10, color: '#9CA3AF', margin: 0 }}>
-                    {kpi.desc}
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* ── Explanation box ─────────────────────────────────────────────── */}
-          <div style={{
-            background: '#EEF2FF', borderRadius: 12, border: `1px solid #C7D2FE`,
-            padding: '12px 16px', display: 'flex', gap: 12, alignItems: 'flex-start', flexShrink: 0,
-          }}>
-            <div style={{ color: '#4F46E5', flexShrink: 0, paddingTop: 1 }}>
-              <IconBulb size={18} />
-            </div>
-            <div>
-              <p style={{ fontSize: 12, fontWeight: 700, color: '#3730A3', margin: '0 0 3px' }}>¿Qué muestran estas cifras?</p>
-              <p style={{ fontSize: 11, color: '#4338CA', margin: 0, lineHeight: 1.5 }}>
-                Las <strong>{vacantesCompatibles}</strong> vacantes representan el universo de oportunidades relacionadas con el perfil.
-                El ranking permite reconocer qué cargos, empresas y familias ocupacionales presentan mayor afinidad.{' '}
-                <strong>El puntaje mide coincidencia de requisitos; no representa probabilidad de conseguir empleo.</strong>
-              </p>
-            </div>
-          </div>
-
-          {/* ── Gráficos — fila de 2 columnas ──────────────────────────────── */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, flexShrink: 0 }}>
-
-            {/* Gráfico 1 — Familia ocupacional */}
-            <div style={{ background: '#fff', borderRadius: 12, border: `1px solid ${C.border}`, padding: '16px 18px' }}>
-              <p style={{ fontSize: 13, fontWeight: 700, color: C.navy, margin: '0 0 2px' }}>
-                Vacantes por familia ocupacional
-              </p>
-              <p style={{ fontSize: 10, color: '#9CA3AF', margin: '0 0 14px' }}>Top 10 · vacantes con match high/medium</p>
-
-              {pctFamilia < 20 ? (
-                <div style={{
-                  background: '#F9FAFB', borderRadius: 8, border: `1px dashed #D1D5DB`,
-                  padding: '16px 14px', display: 'flex', gap: 10, alignItems: 'flex-start',
-                }}>
-                  <div style={{ color: '#9CA3AF', flexShrink: 0, paddingTop: 1 }}>
-                    <IconSearch size={16} />
-                  </div>
-                  <p style={{ fontSize: 11, color: '#6B7280', margin: 0, lineHeight: 1.5 }}>
-                    Clasificación ocupacional no disponible para este programa —{' '}
-                    <strong>{pctFamilia}%</strong> de vacantes con familia asignada.
-                  </p>
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {familiaRows.map(([familia, cnt]) => (
-                    <div key={familia}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
-                        <span style={{ fontSize: 10, color: '#374151', fontWeight: 500 }}>{familia}</span>
-                        <span style={{ fontSize: 10, color: '#6B7280', fontWeight: 600 }}>{cnt}</span>
-                      </div>
-                      <div style={{ height: 6, background: '#E5E7EB', borderRadius: 3, overflow: 'hidden' }}>
-                        <div style={{
-                          height: '100%',
-                          width: `${Math.round((cnt / familiaMax) * 100)}%`,
-                          background: C.navy,
-                          borderRadius: 3,
-                        }} />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Gráfico 2 — Distribución de score */}
-            <div style={{ background: '#fff', borderRadius: 12, border: `1px solid ${C.border}`, padding: '16px 18px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 2 }}>
-                <p style={{ fontSize: 13, fontWeight: 700, color: C.navy, margin: 0 }}>
-                  Distribución del nivel de coincidencia
-                </p>
-                {/* Leyenda */}
-                <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
-                  {SCORE_TIERS.map(t => (
-                    <div key={t.label} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <div style={{ width: 8, height: 8, borderRadius: 2, background: t.color }} />
-                      <span style={{ fontSize: 9, color: '#6B7280' }}>{t.label}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-              <p style={{ fontSize: 10, color: '#9CA3AF', margin: '0 0 14px' }}>Top 10 · buckets de 5 puntos</p>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {scoreBuckets.map(bucket => (
-                  <div key={bucket.label}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
-                      <span style={{ fontSize: 10, color: '#374151', fontWeight: 500 }}>{bucket.label}</span>
-                      <span style={{ fontSize: 10, color: '#6B7280', fontWeight: 600 }}>{bucket.count} vacante{bucket.count !== 1 ? 's' : ''}</span>
-                    </div>
-                    <div style={{ height: 6, background: '#E5E7EB', borderRadius: 3, overflow: 'hidden' }}>
-                      <div style={{
-                        height: '100%',
-                        width: `${Math.round((bucket.count / scoreMax) * 100)}%`,
-                        background: bucket.color,
-                        borderRadius: 3,
-                      }} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Nota de contexto dinámica */}
-              {contextNote && (
-                <div style={{
-                  marginTop: 14, padding: '8px 10px',
-                  background: '#F9FAFB', borderRadius: 8, border: `1px solid #E5E7EB`,
-                }}>
-                  <p style={{ fontSize: 10, color: '#6B7280', margin: 0, lineHeight: 1.5 }}>
-                    {contextNote}
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
-        </>
-      )}
-
-    </div>
-  );
-}
-
 function ViewRecomendaciones({
-  skills, score, nivel, coberturaPct, brechaPct, empCompatibles, dataPobre,
+  skills, coberturaPct, brechaPct, empCompatibles, dataPobre,
   redesignJob, redesignDlError, onStartRedesign, onDownloadRedesign, onClearRedesign,
 }: ViewProps) {
   const topBrechas   = [...(skills?.brechas ?? [])].sort((a, b) => (b.frecuencia_mercado ?? 0) - (a.frecuencia_mercado ?? 0));
-  const brechasAlta  = topBrechas.filter(b => b.frecuencia_mercado >= 10);
+  const brechasAlta  = skills?.brechas_criticas ?? [];
   const topFortalezas = [...(skills?.fortalezas ?? [])].sort((a, b) => b.cobertura_programa - a.cobertura_programa);
   const ruido = (skills?.brechas ?? []).filter(b => classifySkill(b.skill) === 'otro' && (b.frecuencia_mercado ?? 0) < 3);
 
@@ -3787,6 +3259,15 @@ function ViewRecomendaciones({
           </div>
         ) : redesignJob.result ? (() => {
           const { result } = redesignJob;
+          if (result.evidencia_baja) {
+            return (
+              <div style={{ background: '#FEF3C7', border: '1px solid #F59E0B', borderRadius: 10, padding: '14px 18px' }}>
+                <p style={{ fontSize: 13, fontWeight: 700, color: '#92400E', margin: '0 0 6px' }}>⚠ Evidencia insuficiente</p>
+                <p style={{ fontSize: 12, color: '#78350F', margin: '0 0 12px' }}>{result.advertencia}</p>
+                <button onClick={onClearRedesign} style={{ background: 'transparent', color: '#92400E', border: '1px solid #F59E0B', borderRadius: 8, padding: '8px 16px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>↺ Nuevo análisis</button>
+              </div>
+            );
+          }
           const propuestas = result.propuestas ?? [];
           return (
             <div>
@@ -3795,6 +3276,25 @@ function ViewRecomendaciones({
                 {result.advertencia && <span style={{ fontSize: 10, color: '#92400E', background: '#FEF3C7', borderRadius: 20, padding: '2px 8px', marginLeft: 8 }}>⚠ {result.advertencia}</span>}
               </p>
               {propuestas.map((prop, idx) => <ProposalCard key={idx} prop={prop} />)}
+              {/* Brechas sin asignatura natural — tolerates missing key (old results) */}
+              {(result.brechas_sin_asignatura ?? []).length > 0 && (
+                <div style={{ border: `1px solid #FCD34D`, borderRadius: 10, padding: '12px 16px', background: '#FFFBEB', marginBottom: 16 }}>
+                  <p style={{ fontSize: 12, fontWeight: 700, color: '#92400E', margin: '0 0 6px' }}>
+                    Brechas sin asignatura natural ({result.brechas_sin_asignatura!.length})
+                  </p>
+                  <p style={{ fontSize: 10, color: '#78350F', margin: '0 0 10px', lineHeight: 1.5 }}>
+                    Estas brechas del mercado no encontraron encaje suficiente en ninguna asignatura existente. Se recomienda considerar una nueva electiva o módulo transversal.
+                  </p>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {result.brechas_sin_asignatura!.map((b, bi) => (
+                      <span key={bi} style={{ fontSize: 10, background: '#FEF3C7', color: '#78350F', borderRadius: 20, padding: '3px 10px', fontWeight: 600 }}>
+                        {b.skill}
+                        {b.frecuencia_mercado > 0 && <span style={{ fontWeight: 400, color: '#92400E' }}> · {b.frecuencia_mercado} vac.</span>}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
                 <button onClick={onDownloadRedesign} style={{ background: C.navy, color: '#fff', border: 'none', borderRadius: 8, padding: '10px 18px', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
                   📥 Descargar (.docx)
@@ -3817,7 +3317,7 @@ const MARKET_STUDIES = [
   {
     icon: '🌐',
     title: 'World Economic Forum — Future of Jobs Report 2025',
-    summary: 'La IA y el análisis de grandes datos encabezan la lista de habilidades de más rápido crecimiento a nivel global, seguidas de ciberseguridad y alfabetización tecnológica. Se proyecta que el 40% de las habilidades requeridas en el trabajo cambiarán para 2030, y el 63% de los empleadores ya identifican la brecha de habilidades como su principal barrera de transformación.',
+    summary: 'La IA y el análisis de grandes datos encabezan la lista de habilidades de más rápido crecimiento a nivel global, seguidas de ciberseguridad y alfabetización tecnológica. Se proyecta que el 39% de las habilidades requeridas en el trabajo cambiarán para 2030, y el 63% de los empleadores ya identifican la brecha de habilidades como su principal barrera de transformación.',
     url: 'https://www.weforum.org/publications/the-future-of-jobs-report-2025',
     source: 'weforum.org · 2025',
   },
@@ -3831,9 +3331,9 @@ const MARKET_STUDIES = [
   {
     icon: '📊',
     title: 'Adecco Colombia — Tendencias del Mercado Laboral 2026',
-    summary: 'El mercado laboral colombiano en 2026 prioriza la productividad sobre el volumen de contratación, impulsado por la aceleración de la IA y automatización. Las empresas están invirtiendo en upskilling y migrando hacia modelos de selección basados en competencias medibles.',
-    url: 'https://www.eltiempo.com',
-    source: 'El Tiempo · feb 2026',
+    summary: 'El mercado laboral colombiano en 2026 está pasando del volumen de contratación al impacto del talento: las organizaciones priorizan perfiles de alto impacto en entornos tecnológicos, analíticos y comerciales, buscando profesionales que combinen competencias técnicas con capacidad de adaptación a contextos de transformación acelerada.',
+    url: 'https://lanotaeconomica.com.co/movidas-empresarial/asi-cambiara-el-mercado-laboral-en-colombia-durante-el-2026/',
+    source: 'Adecco Colombia, vía La Nota Económica',
   },
 ];
 
@@ -3879,6 +3379,7 @@ function WefG1Disruption() {
         ))}
       </div>
       <WefSourceNote fig="Figura 3.2" />
+      <p style={{ fontSize: 9, color: '#F59E0B', margin: '6px 0 0' }}>⚠ Cifras Colombia (41 %, +2 pts) pendientes de verificación directa en el informe WEF 2025.</p>
     </div>
   );
 }
@@ -3930,6 +3431,7 @@ function WefG2SkillsTrends() {
         <Bar data={data} options={opts} />
       </div>
       <WefSourceNote fig="Figura 3.4" />
+      <p style={{ fontSize: 9, color: '#F59E0B', margin: '6px 0 0' }}>⚠ Porcentajes de variación neta pendientes de verificación directa en Figura 3.4 del informe WEF 2025.</p>
     </div>
   );
 }
@@ -4157,13 +3659,25 @@ function WefChartsSection({ nombrePrograma }: { nombrePrograma: string }) {
   );
 }
 
-function ViewContexto({ meta, programaId, score, skills }: ViewProps) {
+function ViewContexto({ meta, programaId, coberturaPct, skills }: ViewProps) {
   const [analisis, setAnalisis]   = useState<string | null>(null);
   const [loading, setLoading]     = useState(false);
   const [generated, setGenerated] = useState<string | null>(null);
   const [aiError, setAiError]     = useState(false);
+  const [estudios, setEstudios]   = useState<MarketStudiesData | null>(null);
 
   const hasBrechas = (skills?.brechas?.length ?? 0) > 0;
+
+  useEffect(() => {
+    if (!programaId) return;
+    let cancelled = false;
+    setEstudios(null);
+    fetch(`${API}/api/dashboard/market-studies/${programaId}`)
+      .then(r => r.ok ? r.json() : { hallazgos: [] })
+      .then((d: MarketStudiesData) => { if (!cancelled) setEstudios(d); })
+      .catch(() => { if (!cancelled) setEstudios({ hallazgos: [] }); });
+    return () => { cancelled = true; };
+  }, [programaId]);
 
   function generate() {
     setLoading(true); setAiError(false);
@@ -4193,7 +3707,7 @@ function ViewContexto({ meta, programaId, score, skills }: ViewProps) {
               <span style={{ fontSize: 20 }}>{s.icon}</span>
               <p style={{ fontSize: 12, fontWeight: 700, color: C.navy, margin: 0, lineHeight: 1.3 }}>{s.title}</p>
             </div>
-            <p style={{ fontSize: 11, color: '#374151', fontStyle: 'italic', lineHeight: 1.7, margin: 0, flex: 1 }}>"{s.summary}"</p>
+            <p style={{ fontSize: 11, color: '#374151', fontStyle: 'italic', lineHeight: 1.7, margin: 0, flex: 1 }}>{s.summary}</p>
             <a href={s.url} target="_blank" rel="noopener noreferrer"
                style={{ fontSize: 9, fontWeight: 700, color: '#6B7280', textDecoration: 'none', textTransform: 'uppercase', letterSpacing: '0.06em', borderTop: `1px solid ${C.border}`, paddingTop: 8, marginTop: 4 }}>
               📎 {s.source}
@@ -4205,6 +3719,72 @@ function ViewContexto({ meta, programaId, score, skills }: ViewProps) {
       {/* WEF Charts — 3 generales + 1 condicional por dominio */}
       <WefChartsSection nombrePrograma={meta.nombre} />
 
+      {/* Parte C — Hallazgos por programa (desde /api/dashboard/market-studies) */}
+      {estudios && estudios.hallazgos.length > 0 && (
+        <div style={{ flexShrink: 0 }}>
+          <p style={{ fontSize: 11, fontWeight: 700, color: C.navy, margin: '0 0 8px', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+            Tendencias internacionales para {meta.nombre}
+          </p>
+          {estudios.resumen && (
+            <p style={{ fontSize: 11, color: '#374151', lineHeight: 1.6, margin: '0 0 6px' }}>{estudios.resumen}</p>
+          )}
+          {estudios.evidencia && (
+            <p style={{ fontSize: 9, fontWeight: 600, color: '#6B7280', margin: '0 0 10px', letterSpacing: '0.04em' }}>
+              {estudios.evidencia === 'industria' && 'Evidencia de industria: encuestas con interés comercial'}
+              {estudios.evidencia === 'academica' && 'Evidencia académica: literatura no verificada aquí'}
+              {estudios.evidencia === 'mixta'     && 'Evidencia mixta: industria y literatura académica'}
+            </p>
+          )}
+          <div className="flex flex-col gap-2">
+            {estudios.hallazgos.map((h, i) => (
+              <div key={i} style={{ background: '#fff', borderRadius: 10, border: `1px solid ${C.border}`, padding: '12px 14px' }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                  <span style={{
+                    fontSize: 9, fontWeight: 700, padding: '2px 6px', borderRadius: 4, flexShrink: 0, marginTop: 2,
+                    background: h.verificada ? '#D1FAE5' : '#FEF3C7',
+                    color:      h.verificada ? '#065F46' : '#92400E',
+                  }}>
+                    {h.verificada ? '✓ Verificada' : '⚠ Por verificar'}
+                  </span>
+                  <p style={{ fontSize: 11, color: '#374151', lineHeight: 1.6, margin: 0, flex: 1 }}>{h.texto}</p>
+                </div>
+                <a href={h.url} target="_blank" rel="noopener noreferrer"
+                   style={{ fontSize: 9, color: '#6B7280', textDecoration: 'none', display: 'block', marginTop: 6 }}>
+                  📎 {h.fuente} · {h.fecha}
+                </a>
+              </div>
+            ))}
+          </div>
+
+          {/* Habilidades en alza */}
+          {estudios.habilidades_al_alza && estudios.habilidades_al_alza.length > 0 && (
+            <div style={{ marginTop: 10 }}>
+              <p style={{ fontSize: 10, fontWeight: 700, color: '#059669', margin: '0 0 6px' }}>↑ Habilidades en alza para este perfil</p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {estudios.habilidades_al_alza.map(skill => (
+                  <span key={skill} style={{ fontSize: 10, background: '#D1FAE5', color: '#065F46', padding: '3px 10px', borderRadius: 20, fontWeight: 600 }}>
+                    {skill}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Pierde peso */}
+          {estudios.pierde_peso && (
+            <div style={{ marginTop: 8, background: '#FEF2F2', borderRadius: 8, border: '1px solid #FECACA', padding: '10px 12px' }}>
+              <p style={{ fontSize: 10, fontWeight: 700, color: '#B91C1C', margin: '0 0 4px' }}>↓ Pierde peso</p>
+              <p style={{ fontSize: 11, color: '#374151', margin: 0, lineHeight: 1.5 }}>
+                {estudios.pierde_peso.texto}
+                {estudios.pierde_peso.lectura_propia && (
+                  <span style={{ fontSize: 9, color: '#9CA3AF', marginLeft: 6 }}>(lectura propia)</span>
+                )}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Parte B — AI personalized analysis */}
       <div style={{ background: '#fff', borderRadius: 12, border: `1px solid ${C.border}`, padding: '18px 20px', flexShrink: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
@@ -4213,7 +3793,7 @@ function ViewContexto({ meta, programaId, score, skills }: ViewProps) {
               Análisis personalizado IA — {meta.nombre}
             </p>
             <p style={{ fontSize: 10, color: '#9CA3AF', margin: 0 }}>
-              Conecta los estudios anteriores con la situación específica de este programa (score: {score.toFixed(0)}/100)
+              Conecta los estudios anteriores con la situación específica de este programa (cobertura: {coberturaPct.toFixed(1)} %)
             </p>
           </div>
           {!loading && (
@@ -4257,8 +3837,8 @@ function ViewContexto({ meta, programaId, score, skills }: ViewProps) {
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {[
             { label: '39%',   desc: 'de las habilidades laborales cambiarán a nivel global para 2030', color: '#2563EB', source: 'WEF 2025' },
-            { label: '170M',  desc: 'empleos nuevos netos proyectados globalmente para 2030', color: '#059669', source: 'WEF 2025' },
-            { label: '91,3%', desc: 'tasa de vinculación laboral de graduados de posgrado en Colombia (2023)', color: '#7C3AED', source: 'OLE MEN 2023' },
+            { label: '+78M',  desc: 'empleos netos proyectados para 2030 (170M creados − 92M desplazados)', color: '#059669', source: 'WEF 2025' },
+            { label: '91,3%', desc: 'tasa de vinculación laboral de graduados de posgrado en Colombia (2023)', color: '#7C3AED', source: 'OLE MEN 2023 ⚠ por verificar' },
           ].map(kpi => (
             <div key={kpi.label} style={{ textAlign: 'center', padding: '12px 8px', borderRadius: 10, background: `${kpi.color}08`, border: `1px solid ${kpi.color}22` }}>
               <p style={{ fontSize: 28, fontWeight: 900, color: kpi.color, margin: '0 0 6px', lineHeight: 1 }}>{kpi.label}</p>
@@ -4289,49 +3869,59 @@ export default function ObservatorioStorytelling() {
   const [redesignJob, setRedesignJob]         = useState<RediseniJob | null>(null);
   const [redesignDlError, setRedesignDlError] = useState(false);
   const [sidebarOpen, setSidebarOpen]         = useState(false);
+  const [skillsFailed, setSkillsFailed]       = useState(false);
   const pollRef         = useRef<ReturnType<typeof setInterval> | null>(null);
   const redesignPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Fetch summary
   useEffect(() => {
+    const ctrl = new AbortController();
     setLoading(true); setIsFallback(false);
-    fetch(`${API}/api/dashboard/summary?program_id=${programaId}`)
+    fetch(`${API}/api/dashboard/summary?program_id=${programaId}`, { signal: ctrl.signal })
       .then(r => { if (!r.ok) throw new Error(); return r.json(); })
       .then((d: Summary) => { setSummary(d); setLoading(false); })
-      .catch(() => {
+      .catch(err => {
+        if (err.name === 'AbortError') return;
         const fb = { ...FALLBACK, programas: FALLBACK.programas.filter(p => p.id === programaId) };
         const prog = fb.programas[0];
         if (prog) fb.totales = { matches: prog.matches_total, alta: prog.labels.high, media: prog.labels.medium, baja: prog.labels.low, empleos_compatibles: 0 };
         setSummary(fb); setIsFallback(true); setLoading(false);
       });
+    return () => ctrl.abort();
   }, [programaId]);
 
   // Fetch skills
   useEffect(() => {
-    setSkills(null);
-    fetch(`${API}/api/dashboard/skills-analysis/${programaId}`)
+    const ctrl = new AbortController();
+    setSkills(null); setSkillsFailed(false);
+    fetch(`${API}/api/dashboard/skills-analysis/${programaId}`, { signal: ctrl.signal })
       .then(r => { if (!r.ok) throw new Error(); return r.json(); })
       .then((d: SkillsAnalysis) => setSkills(d))
-      .catch(() => setSkills(FALLBACK_SKILLS[programaId] ?? null));
+      .catch(err => { if (err.name === 'AbortError') return; setSkillsFailed(true); setSkills(FALLBACK_SKILLS[programaId] ?? null); });
+    return () => ctrl.abort();
   }, [programaId]);
 
   // Fetch universities
   useEffect(() => {
+    const ctrl = new AbortController();
     setUniv(null);
-    fetch(`${API}/api/programs/related-universities/${programaId}`)
+    fetch(`${API}/api/programs/related-universities/${programaId}`, { signal: ctrl.signal })
       .then(r => { if (!r.ok) throw new Error(); return r.json(); })
       .then((d: UniversityData) => setUniv(d))
-      .catch(() => setUniv(null));
+      .catch(err => { if (err.name === 'AbortError') return; setUniv(null); });
+    return () => ctrl.abort();
   }, [programaId]);
 
   // Fetch oferta y demanda
   useEffect(() => {
+    const ctrl = new AbortController();
     setOfertaDemanda(null);
     setOfertaDemandaError(false);
-    fetch(`${API}/api/programs/oferta-demanda/${programaId}`)
+    fetch(`${API}/api/programs/oferta-demanda/${programaId}`, { signal: ctrl.signal })
       .then(r => { if (!r.ok) throw new Error(); return r.json(); })
       .then((d: OfertaDemandaData) => setOfertaDemanda(d))
-      .catch(() => { setOfertaDemanda(null); setOfertaDemandaError(true); });
+      .catch(err => { if (err.name === 'AbortError') return; setOfertaDemanda(null); setOfertaDemandaError(true); });
+    return () => ctrl.abort();
   }, [programaId]);
 
   // Reset redesign on program change
@@ -4416,13 +4006,28 @@ export default function ObservatorioStorytelling() {
   const { totales, programas, top_matches, skill_matches } = d;
   const prog  = programas.find(p => p.id === programaId) ?? programas[0];
   const meta  = PROGRAMS.find(p => p.id === programaId) ?? PROGRAMS[0];
-  const score = prog?.score_promedio ?? 0;
-  const nivel = pertinenciaLevel(score);
   const coberturaPct   = skills?.cobertura_pct ?? 0;
   const brechaPct      = skills ? 100 - coberturaPct : 0;
   // Use the backend-aggregated count over ALL matches (not the truncated top-30 sample).
   const empCompatibles = totales.empleos_compatibles ?? top_matches.filter(m => m.skills_en_comun.length > 0).length;
   const dataPobre      = totales.matches < 10 || totales.empleos_compatibles < 3;
+  // skillsFailed evaluated first: a failed fetch with no FALLBACK_SKILLS entry
+  // leaves skills===null; without this order that would yield null permanently.
+  const sinMicrocurriculos = skills !== null && !skillsFailed && (skills.skills_programa?.length ?? 0) === 0;
+  const veredicto: VeredictoOutput | null = skillsFailed ? {
+    label: 'Evidencia limitada', color: '#6B7280', bg: '#F3F4F6',
+    rule: 'Sin datos en vivo',
+    threshold: 'Sin datos en vivo',
+  } : sinMicrocurriculos ? {
+    label: 'Evidencia limitada', color: '#6B7280', bg: '#F3F4F6',
+    rule: 'Sin contenido curricular cargado',
+    threshold: 'Sin contenido curricular cargado',
+  } : skills === null ? null : veredictoPrograma({
+    cobertura:     coberturaPct,
+    criticas:      skills.brechas_criticas?.length ?? 0,
+    evidenciaBaja: skills.evidencia_baja ?? false,
+    dataPobre,
+  });
 
   // Deduplicated market skills
   const skillsMercadoDeduped: SkillMercado[] = (() => {
@@ -4438,7 +4043,7 @@ export default function ObservatorioStorytelling() {
   })();
 
   const viewProps: ViewProps = {
-    summary: d, prog, meta, score, nivel, coberturaPct, brechaPct, empCompatibles,
+    summary: d, prog, meta, veredicto, coberturaPct, brechaPct, empCompatibles,
     skills, skillsMercadoDeduped, univ, totales, top_matches, skill_matches, dataPobre, programaId,
     redesignJob, redesignDlError,
     onStartRedesign: startRedesign,
@@ -4451,8 +4056,6 @@ export default function ObservatorioStorytelling() {
     mercado:         <ViewMercadoLaboral   {...viewProps} />,
     programa:        <ViewPrograma        {...viewProps} />,
     cobertura:       <ViewOfertaDemanda   {...viewProps} ofertaDemanda={ofertaDemanda} ofertaDemandaError={ofertaDemandaError} />,
-    brechas:         <ViewBrechas         {...viewProps} />,
-    empleos:         <ViewEmpleos         {...viewProps} />,
     recomendaciones: <ViewRecomendaciones {...viewProps} />,
     contexto:        <ViewContexto        {...viewProps} />,
   };
