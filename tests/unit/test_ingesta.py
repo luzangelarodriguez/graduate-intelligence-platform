@@ -27,6 +27,10 @@ from scripts.ingesta.ingest_microcurriculos import (
     normalize_skill_text,
     _find_duplicate_subjects,
     _select_sample,
+    _extraction_cache_key,
+    _split_cache_key,
+    _SYSTEM_PROMPT_HASH,
+    _safe_extract,
 )
 
 
@@ -598,6 +602,90 @@ class TestDiscoverFilesExcluir:
         discovered_names = {f.name for f in files}
         not_found = [n for n in ["NoExiste.docx"] if n not in discovered_names]
         assert not_found == ["NoExiste.docx"]
+
+
+# ── TestCacheKey ───────────────────────────────────────────────────────────────
+
+class TestCacheKey:
+
+    def test_different_model_different_key(self):
+        k1 = _extraction_cache_key("same text", "gpt-4o-mini")
+        k2 = _extraction_cache_key("same text", "gpt-4o")
+        assert k1 != k2
+
+    def test_different_text_different_key(self):
+        k1 = _extraction_cache_key("text A", "gpt-4o-mini")
+        k2 = _extraction_cache_key("text B", "gpt-4o-mini")
+        assert k1 != k2
+
+    def test_same_inputs_stable_key(self):
+        k1 = _extraction_cache_key("same text", "gpt-4o-mini")
+        k2 = _extraction_cache_key("same text", "gpt-4o-mini")
+        assert k1 == k2
+
+    def test_prompt_hash_embedded_in_key(self):
+        key = _extraction_cache_key("any text", "gpt-4o-mini")
+        assert key.startswith(_SYSTEM_PROMPT_HASH)
+
+    def test_split_key_different_model(self):
+        k1 = _split_cache_key("sample text", "gpt-4o-mini")
+        k2 = _split_cache_key("sample text", "gpt-4o")
+        assert k1 != k2
+
+    def test_split_key_starts_with_split_prefix(self):
+        key = _split_cache_key("sample text", "gpt-4o-mini")
+        assert key.startswith("SPLIT:")
+
+
+# ── TestSafeExtract ────────────────────────────────────────────────────────────
+
+class TestSafeExtract:
+
+    def test_valid_docx_succeeds(self, tmp_path):
+        try:
+            from docx import Document
+        except ImportError:
+            pytest.skip("python-docx not installed")
+        doc_path = tmp_path / "valid.docx"
+        doc = Document()
+        doc.add_paragraph("Curso de Comercio Internacional")
+        doc.save(str(doc_path))
+        text, fallback, err = _safe_extract(doc_path, tmp_path)
+        assert text is not None
+        assert "Comercio Internacional" in text
+        assert fallback is None
+        assert err is None
+
+    def test_invalid_docx_no_pdf_fails(self, tmp_path):
+        bad_docx = tmp_path / "bad.docx"
+        # OLE2 compound document header — invalid as zip/docx
+        bad_docx.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 100)
+        text, fallback, err = _safe_extract(bad_docx, tmp_path)
+        assert text is None
+        assert fallback is None
+        assert err is not None
+
+    def test_zero_byte_docx_fails(self, tmp_path):
+        empty = tmp_path / "empty.docx"
+        empty.write_bytes(b"")
+        text, fallback, err = _safe_extract(empty, tmp_path)
+        assert text is None
+        assert err is not None
+
+    def test_invalid_docx_with_unreadable_pdf_fails(self, tmp_path):
+        bad_docx = tmp_path / "file.docx"
+        bad_docx.write_bytes(b"\xd0\xcf\x11\xe0" + b"\x00" * 100)
+        bad_pdf = tmp_path / "file.pdf"
+        bad_pdf.write_bytes(b"not a real pdf at all")
+        text, fallback, err = _safe_extract(bad_docx, tmp_path)
+        assert text is None
+        assert err is not None
+
+    def test_non_docx_no_fallback_attempted(self, tmp_path):
+        bad_pdf = tmp_path / "file.pdf"
+        bad_pdf.write_bytes(b"")
+        text, fallback, err = _safe_extract(bad_pdf, tmp_path)
+        assert fallback is None
 
 
 # ── TestRegressionExistingPrograms ─────────────────────────────────────────────

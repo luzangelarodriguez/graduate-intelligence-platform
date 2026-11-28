@@ -332,6 +332,10 @@ Reglas:
 - Devuelve SOLO el array JSON, sin prosa adicional.\
 """
 
+# Prompt version hashes — changes here invalidate all existing cache entries
+_SYSTEM_PROMPT_HASH: str = hashlib.sha256(_SYSTEM_PROMPT.encode()).hexdigest()[:12]
+_SPLIT_PROMPT_HASH:  str = hashlib.sha256(_SPLIT_SYSTEM_PROMPT.encode()).hexdigest()[:12]
+
 # ── Token/cost estimation ─────────────────────────────────────────────────────
 
 _SYSTEM_TOKENS: int = 350
@@ -483,7 +487,7 @@ def _extract_pdf(path: Path) -> str:
                 if txt:
                     pages.append(txt)
         return "\n".join(pages)
-    except Exception:
+    except BaseException:  # pyo3 PanicException extends BaseException, not Exception
         pass
     try:
         import subprocess
@@ -492,8 +496,42 @@ def _extract_pdf(path: Path) -> str:
             capture_output=True, text=True, timeout=60,
         )
         return result.stdout
-    except Exception:
+    except BaseException:
         return ""
+
+
+def _safe_extract(
+    path: Path,
+    carpeta: Path,
+) -> tuple[str | None, str | None, str | None]:
+    """
+    Extract text with PDF fallback for unreadable .docx files.
+    Returns (text, fallback_pdf_name, error_message).
+    text=None means total failure (both docx and pdf failed or produced no text).
+    """
+    try:
+        text = extract_text_from_file(path)
+        return text, None, None
+    except BaseException as exc:  # pyo3 PanicException extends BaseException, not Exception
+        err_msg = str(exc)[:300]
+        if path.suffix.lower() == ".docx":
+            candidates = sorted(
+                p for p in carpeta.rglob("*.pdf")
+                if p.stem.lower() == path.stem.lower()
+            )
+            if candidates:
+                pdf_path = candidates[0]
+                try:
+                    text = extract_text_from_file(pdf_path)
+                    if text and text.strip():
+                        return text, pdf_path.name, err_msg
+                    return None, None, (
+                        f"docx ilegible: {err_msg}; "
+                        f"pdf {pdf_path.name}: sin texto extraíble"
+                    )
+                except BaseException as exc2:
+                    return None, None, f"docx: {err_msg}; pdf: {str(exc2)[:200]}"
+        return None, None, err_msg
 
 
 # ── File discovery (docx preferred over same-stem PDF) ───────────────────────
@@ -501,7 +539,8 @@ def _extract_pdf(path: Path) -> str:
 def discover_files(carpeta: Path) -> list[Path]:
     """
     Return list of files to process.
-    For every stem that has BOTH a .docx and .pdf, skip the PDF.
+    For every stem that has BOTH a .docx and .pdf, skip the PDF (unless the
+    docx is unreadable — in that case _safe_extract falls back to the PDF).
     Never uses the filename as subject name.
     """
     all_files = [p for p in sorted(carpeta.rglob("*"))
@@ -610,7 +649,7 @@ def _split_blocks_ai(
 
     # Send first 30000 chars to find boundaries (longer than any real subject block)
     sample = text[:30_000]
-    cache_key = "SPLIT:" + hashlib.sha256(sample.encode()).hexdigest()
+    cache_key = _split_cache_key(sample, model)
     cached = _load_cache().get(cache_key)
 
     if cached is None:
@@ -694,8 +733,17 @@ OUTPUTS_DIR.mkdir(exist_ok=True)
 _CACHE_FILE = OUTPUTS_DIR / "ingesta_cache.json"
 
 
-def _block_hash(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+def _extraction_cache_key(text: str, model: str) -> str:
+    """Cache key for extraction calls: includes prompt version and model name."""
+    return f"{_SYSTEM_PROMPT_HASH}:{model}:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _split_cache_key(text_sample: str, model: str) -> str:
+    """Cache key for AI block-splitting: includes prompt version and model name."""
+    return (
+        f"SPLIT:{_SPLIT_PROMPT_HASH}:{model}:"
+        + hashlib.sha256(text_sample.encode()).hexdigest()
+    )
 
 
 def _load_cache() -> dict:
@@ -815,7 +863,7 @@ def call_openai(block_text: str, programa: str, model: str = "gpt-4o-mini") -> d
     Automatically sub-chunks blocks longer than _MAX_BLOCK_CHARS and merges results.
     Results are cached by SHA-256 of the full block text.
     """
-    bh = _block_hash(block_text)
+    bh = _extraction_cache_key(block_text, model)
     cached = _load_cache().get(bh)
     if cached is not None:
         return cached
@@ -1311,8 +1359,21 @@ def main() -> None:
     print("\n[2/5] Extrayendo texto y dividiendo en bloques …")
     all_blocks: list[dict] = []
     file_hash_map: dict[str, str] = {}
+    _file_report: list[dict] = []
     for f in files:
-        raw = extract_text_from_file(f)
+        raw, fallback_name, err_msg = _safe_extract(f, carpeta)
+        if raw is None:
+            print(f"  ✗ {f.name}  FALLIDO: {err_msg}")
+            _file_report.append({"name": f.name, "status": "failed", "error": err_msg})
+            continue
+        if fallback_name:
+            print(f"  ⚠ {f.name}  → PDF de respaldo: {fallback_name}  ({err_msg[:80]})")
+            _file_report.append({
+                "name": f.name, "status": "pdf_fallback",
+                "fallback": fallback_name, "reason": err_msg,
+            })
+        else:
+            _file_report.append({"name": f.name, "status": "ok"})
         fhash = hashlib.sha256(f.read_bytes()).hexdigest()
         file_hash_map[f.name] = fhash
         blocks = split_into_blocks(raw, args.programa)
@@ -1355,6 +1416,18 @@ def main() -> None:
             )
             print(f"  {f.name}  →  {len(blocks)} bloque(s)  [{consolidado_flag}]")
 
+    # Print file processing summary
+    ok_n = sum(1 for r in _file_report if r["status"] == "ok")
+    fallback_n = sum(1 for r in _file_report if r["status"] == "pdf_fallback")
+    failed_n = sum(1 for r in _file_report if r["status"] == "failed")
+    if fallback_n or failed_n:
+        print(f"\n── Resumen de extracción: {ok_n} OK  {fallback_n} PDF-respaldo  {failed_n} fallidos ─")
+        for r in _file_report:
+            if r["status"] == "pdf_fallback":
+                print(f"  ⚠  {r['name']}  → {r['fallback']}  motivo: {r['reason'][:100]}")
+            elif r["status"] == "failed":
+                print(f"  ✗  {r['name']}  {r['error'][:120]}")
+
     if args.solo_dividir:
         print(f"\n  Total bloques: {len(all_blocks)}")
         print("  → Modo --solo-dividir. Sin llamadas a OpenAI ni DB.")
@@ -1395,7 +1468,7 @@ def main() -> None:
         precio_output=args.precio_output,
     )
     uncached = [b for b in all_blocks
-                if _load_cache().get(_block_hash(b["block_text"])) is None]
+                if _load_cache().get(_extraction_cache_key(b["block_text"], args.model)) is None]
     cached_n = len(all_blocks) - len(uncached)
     print(f"\n[3/5] Estimación de costo OpenAI:")
     print(f"  Bloques totales:    {len(all_blocks)}")
@@ -1413,8 +1486,13 @@ def main() -> None:
     print(f"\n[4/5] Llamando a {args.model} …")
     records: list[dict] = []
     file_origins: dict[str, list[str]] = {}
+    n_from_cache = 0
     for b in all_blocks:
+        bh = _extraction_cache_key(b["block_text"], args.model)
+        from_cache = _load_cache().get(bh) is not None
         ai = call_openai(b["block_text"], args.programa, model=args.model)
+        if from_cache:
+            n_from_cache += 1
         rec = build_record(b, ai, args.programa, b["source_file"], b["file_hash"])
         if not rec["asignatura"]:
             print(f"  [skip] bloque {b['block_index']} de {b['source_file']}: sin asignatura")
@@ -1427,7 +1505,7 @@ def main() -> None:
                     if rec["n_discarded_skills"] else "")
         print(f"  ✓ {rec['asignatura']}"
               f"  skills={len(rec['skills'])}{sub_msg}{disc_msg}")
-    print(f"  {len(records)} asignatura(s) extraídas")
+    print(f"  {len(records)} asignatura(s) extraídas  ({n_from_cache} desde caché)")
 
     # Resolve canonical spellings across all records before preview
     _resolve_canonical_spellings(records)
@@ -1453,6 +1531,15 @@ def main() -> None:
     confirm = input("  Escribe CARGAR para confirmar: ").strip()
     if confirm != "CARGAR":
         sys.exit("Cancelado (no se escribió CARGAR).")
+
+    failed_files = [r for r in _file_report if r["status"] == "failed"]
+    if failed_files:
+        print(f"\n  ⚠  {len(failed_files)} archivo(s) fallaron durante la extracción y se omitirán:")
+        for r in failed_files:
+            print(f"    ✗  {r['name']}: {r['error'][:100]}")
+        resp_failed = input("  ¿Continuar apply omitiendo estos archivos? [s/N]: ").strip().lower()
+        if resp_failed not in {"s", "si", "sí", "y", "yes"}:
+            sys.exit("Cancelado.")
 
     db_url = os.environ.get("DATABASE_URL") or getpass.getpass(
         "  DATABASE_URL (postgres://user:pass@host/db): "
