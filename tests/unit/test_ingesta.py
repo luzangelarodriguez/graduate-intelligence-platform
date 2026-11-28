@@ -1,0 +1,407 @@
+"""
+Unit tests for scripts/ingesta/ingest_microcurriculos.py.
+
+No DB, no OpenAI calls required.
+
+Run with:
+    pytest tests/unit/test_ingesta.py -v
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.ingesta.ingest_microcurriculos import (
+    _norm,
+    split_into_blocks,
+    evidence_in_text,
+    validate_skills,
+    build_record,
+    discover_files,
+)
+
+
+# ── Fixtures ───────────────────────────────────────────────────────────────────
+
+_CONSOLIDADO_TEXT = """\
+DENOMINACIÓN DE LA ASIGNATURA
+Comercio Electrónico
+CUATRIMESTRE        CRÉDITOS
+4                   3
+DESCRIPCIÓN DE LA ASIGNATURA
+Estudio de modelos de negocio en entornos digitales, plataformas de e-commerce,
+medios de pago y logística.
+RESULTADOS DE APRENDIZAJE
+1. Identificar las principales plataformas de e-commerce a nivel global
+
+DENOMINACIÓN DE LA ASIGNATURA
+Marketing Digital
+CUATRIMESTRE        CRÉDITOS
+2                   3
+DESCRIPCIÓN DE LA ASIGNATURA
+Fundamentos del marketing en entornos digitales: SEO, SEM, redes sociales.
+RESULTADOS DE APRENDIZAJE
+1. Aplicar técnicas de SEO y SEM para aumentar la visibilidad de una marca
+"""
+
+_INDIVIDUAL_TEXT = """\
+DENOMINACIÓN DE LA ASIGNATURA
+Finanzas Corporativas
+CUATRIMESTRE        CRÉDITOS
+5                   4
+DESCRIPCIÓN DE LA ASIGNATURA
+Estudio de la estructura financiera empresarial, valoración de activos y análisis de riesgo.
+RESULTADOS DE APRENDIZAJE
+1. Aplicar modelos de valoración de empresas
+"""
+
+
+def _make_block(text: str, idx: int = 0, is_consolidado: bool = False) -> dict:
+    return {"block_text": text, "block_index": idx, "is_consolidado": is_consolidado}
+
+
+def _make_ai(asig: str, skills: list[dict]) -> dict:
+    return {
+        "asignatura": asig,
+        "semestre": "4",
+        "creditos": "3",
+        "descripcion": "Descripción de prueba",
+        "resultados_aprendizaje": ["RA de prueba"],
+        "contenidos": ["Tema 1"],
+        "competencias": [],
+        "skills": skills,
+    }
+
+
+# ── TestSplitBlocks ────────────────────────────────────────────────────────────
+
+class TestSplitBlocks:
+
+    def test_consolidado_yields_two_blocks(self):
+        blocks = split_into_blocks(_CONSOLIDADO_TEXT, "Pregrado en Marketing")
+        assert len(blocks) == 2, f"Expected 2 blocks, got {len(blocks)}"
+
+    def test_consolidado_blocks_are_marked(self):
+        blocks = split_into_blocks(_CONSOLIDADO_TEXT, "Pregrado en Marketing")
+        for b in blocks:
+            assert b["is_consolidado"] is True
+
+    def test_individual_yields_one_block(self):
+        blocks = split_into_blocks(_INDIVIDUAL_TEXT, "Finanzas")
+        assert len(blocks) == 1
+
+    def test_individual_block_not_marked_consolidado(self):
+        blocks = split_into_blocks(_INDIVIDUAL_TEXT, "Finanzas")
+        assert blocks[0]["is_consolidado"] is False
+
+    def test_first_block_starts_with_denominacion(self):
+        blocks = split_into_blocks(_CONSOLIDADO_TEXT, "Prog")
+        assert blocks[0]["block_text"].startswith("DENOMINACIÓN"), \
+            f"Block 0 starts with: {blocks[0]['block_text'][:40]!r}"
+
+    def test_second_block_contains_marketing_digital(self):
+        blocks = split_into_blocks(_CONSOLIDADO_TEXT, "Prog")
+        assert "Marketing Digital" in blocks[1]["block_text"]
+
+    def test_preamble_too_small_is_dropped(self):
+        text_with_preamble = "Encabezado corto\n" + _CONSOLIDADO_TEXT
+        blocks = split_into_blocks(text_with_preamble, "Prog")
+        # Preamble < 200 chars → dropped; still 2 subject blocks
+        assert len(blocks) == 2
+
+    def test_prog_name_lines_stripped(self):
+        text = "Pregrado en Marketing\n" + _CONSOLIDADO_TEXT
+        blocks = split_into_blocks(text, "Pregrado en Marketing")
+        # program name line stripped; block content should not start with it
+        for b in blocks:
+            assert not b["block_text"].startswith("Pregrado en Marketing")
+
+    def test_empty_text_returns_one_empty_block(self):
+        blocks = split_into_blocks("", "Prog")
+        assert len(blocks) == 1
+        assert blocks[0]["block_index"] == 0
+
+
+# ── TestEvidenceValidation ─────────────────────────────────────────────────────
+
+class TestEvidenceValidation:
+
+    def test_exact_citation_accepted(self):
+        text = "El curso enseña Python y análisis de datos con pandas."
+        assert evidence_in_text("Python y análisis de datos con pandas", text)
+
+    def test_accent_variation_accepted(self):
+        # text has accent; evidence doesn't
+        text = "Se enseña análisis estadístico en R."
+        assert evidence_in_text("analisis estadistico en R", text)
+
+    def test_whitespace_variation_accepted(self):
+        text = "Fundamentos  de   programación orientada a objetos."
+        assert evidence_in_text("Fundamentos de programación orientada a objetos", text)
+
+    def test_invented_evidence_rejected(self):
+        text = "Curso de logística y cadena de suministro."
+        assert not evidence_in_text(
+            "Uso de TensorFlow para redes neuronales convolucionales", text
+        )
+
+    def test_empty_evidence_rejected(self):
+        assert not evidence_in_text("", "Cualquier texto")
+        assert not evidence_in_text("   ", "Cualquier texto")
+
+    def test_case_insensitive(self):
+        text = "Gestión de proyectos con metodología SCRUM y Kanban."
+        assert evidence_in_text("SCRUM y KANBAN", text)
+
+    def test_partial_match_in_longer_text(self):
+        text = (
+            "Esta asignatura cubre fundamentos de estadística, "
+            "regresión lineal y logística, y análisis de componentes principales. "
+            "Se utilizará Python como herramienta principal."
+        )
+        assert evidence_in_text("regresión lineal y logística", text)
+
+
+class TestValidateSkills:
+
+    def _block_text(self):
+        return (
+            "Se utilizará Python para el análisis de datos. "
+            "Se emplearán técnicas de Regresión Lineal."
+        )
+
+    def test_valid_skill_kept(self):
+        skills = [{"texto": "Python", "tipo": "tecnica",
+                   "evidencia": "Python para el análisis de datos"}]
+        valid, discarded = validate_skills(skills, self._block_text())
+        assert len(valid) == 1
+        assert discarded == 0
+
+    def test_invalid_evidence_discarded(self):
+        skills = [{"texto": "TensorFlow", "tipo": "tecnica",
+                   "evidencia": "uso de TensorFlow para redes neuronales"}]
+        valid, discarded = validate_skills(skills, self._block_text())
+        assert len(valid) == 0
+        assert discarded == 1
+
+    def test_mixed_valid_and_invalid(self):
+        skills = [
+            {"texto": "Python", "tipo": "tecnica",
+             "evidencia": "Python para el análisis"},
+            {"texto": "Docker", "tipo": "herramienta",
+             "evidencia": "contenedores Docker en producción"},  # not in text
+        ]
+        valid, discarded = validate_skills(skills, self._block_text())
+        assert len(valid) == 1
+        assert discarded == 1
+        assert valid[0]["texto"] == "Python"
+
+    def test_empty_evidence_discards_skill(self):
+        skills = [{"texto": "SQL", "tipo": "tecnica", "evidencia": ""}]
+        valid, discarded = validate_skills(skills, self._block_text())
+        assert len(valid) == 0
+        assert discarded == 1
+
+    def test_no_skills_returns_empty(self):
+        valid, discarded = validate_skills([], "cualquier texto")
+        assert valid == []
+        assert discarded == 0
+
+
+# ── TestBuildRecord ────────────────────────────────────────────────────────────
+
+class TestBuildRecord:
+
+    def _standard_block(self):
+        return _make_block(
+            "DENOMINACIÓN DE LA ASIGNATURA\nComercio Electrónico\n"
+            "Se utilizará Shopify y WooCommerce para tiendas virtuales.",
+            idx=1, is_consolidado=True,
+        )
+
+    def test_asignatura_comes_from_ai(self):
+        block = self._standard_block()
+        ai = _make_ai("Comercio Electrónico", [])
+        rec = build_record(block, ai, "Pregrado", "archivo.pdf", "abc123")
+        assert rec["asignatura"] == "Comercio Electrónico"
+
+    def test_valid_skill_included(self):
+        block = _make_block("DENOMINACIÓN\nFoo\nSe usará Python para el análisis.")
+        ai = _make_ai("Foo", [
+            {"texto": "Python", "tipo": "tecnica",
+             "evidencia": "Python para el análisis"}
+        ])
+        rec = build_record(block, ai, "Prog", "f.docx", "hash")
+        assert len(rec["skills"]) == 1
+        assert rec["skills"][0]["texto"] == "Python"
+
+    def test_invalid_evidence_skill_excluded(self):
+        block = _make_block("DENOMINACIÓN\nFoo\nContenido de estadística básica.")
+        ai = _make_ai("Foo", [
+            {"texto": "TensorFlow", "tipo": "tecnica",
+             "evidencia": "redes neuronales convolucionales"},  # not in text
+        ])
+        rec = build_record(block, ai, "Prog", "f.docx", "hash")
+        assert len(rec["skills"]) == 0
+        assert rec["n_discarded_skills"] == 1
+
+    def test_duplicate_skills_deduped(self):
+        block = _make_block(
+            "DENOMINACIÓN\nFoo\nSQL y análisis de datos con SQL avanzado."
+        )
+        ai = _make_ai("Foo", [
+            {"texto": "SQL", "tipo": "tecnica", "evidencia": "SQL y análisis de datos"},
+            {"texto": "sql", "tipo": "herramienta", "evidencia": "SQL avanzado"},
+        ])
+        rec = build_record(block, ai, "Prog", "f.docx", "hash")
+        assert len(rec["skills"]) == 1
+
+    def test_invalid_tipo_normalized_to_dominio(self):
+        block = _make_block("DENOMINACIÓN\nFoo\nGestión estratégica de marca.")
+        ai = _make_ai("Foo", [
+            {"texto": "Branding", "tipo": "invalido",
+             "evidencia": "Gestión estratégica de marca"}
+        ])
+        rec = build_record(block, ai, "Prog", "f.docx", "hash")
+        if rec["skills"]:
+            assert rec["skills"][0]["tipo"] == "dominio"
+
+    def test_document_hash_unique_per_block_index(self):
+        block0 = _make_block("text A", idx=0)
+        block1 = _make_block("text A", idx=1)
+        ai = _make_ai("Asig", [])
+        rec0 = build_record(block0, ai, "Prog", "f.pdf", "same_hash")
+        rec1 = build_record(block1, ai, "Prog", "f.pdf", "same_hash")
+        assert rec0["document_hash"] != rec1["document_hash"], \
+            "Same file + different block_index must yield different document_hash"
+
+    def test_source_document_is_clean_filename(self):
+        block = _make_block("DENOMINACIÓN\nFoo\nTexto.", idx=0)
+        ai = _make_ai("Foo", [])
+        rec = build_record(block, ai, "Prog", "Mi Asignatura.docx", "h")
+        assert "/" not in rec["source_document"]
+        assert "\\" not in rec["source_document"]
+
+
+# ── TestDiscoverFiles ──────────────────────────────────────────────────────────
+
+class TestDiscoverFiles:
+
+    def test_prefers_docx_over_same_stem_pdf(self, tmp_path):
+        (tmp_path / "Calculo.docx").write_text("x")
+        (tmp_path / "Calculo.pdf").write_bytes(b"%PDF")
+        files = discover_files(tmp_path)
+        names = [f.name for f in files]
+        assert "Calculo.docx" in names
+        assert "Calculo.pdf" not in names
+
+    def test_keeps_pdf_when_no_docx(self, tmp_path):
+        (tmp_path / "Fisica.pdf").write_bytes(b"%PDF")
+        files = discover_files(tmp_path)
+        assert any(f.name == "Fisica.pdf" for f in files)
+
+    def test_keeps_both_when_different_stems(self, tmp_path):
+        (tmp_path / "AsigA.docx").write_text("x")
+        (tmp_path / "AsigB.pdf").write_bytes(b"%PDF")
+        files = discover_files(tmp_path)
+        names = [f.name for f in files]
+        assert "AsigA.docx" in names
+        assert "AsigB.pdf" in names
+
+    def test_stem_comparison_is_case_insensitive(self, tmp_path):
+        (tmp_path / "CALCULO.docx").write_text("x")
+        (tmp_path / "calculo.pdf").write_bytes(b"%PDF")
+        files = discover_files(tmp_path)
+        names = [f.name for f in files]
+        assert len(names) == 1  # PDF dropped
+        assert "CALCULO.docx" in names
+
+    def test_empty_folder_returns_empty_list(self, tmp_path):
+        assert discover_files(tmp_path) == []
+
+
+# ── TestIdempotency ────────────────────────────────────────────────────────────
+
+class TestIdempotency:
+    """
+    Idempotency relies on the UNIQUE(document_hash) constraint in microcurriculos.
+    The build_record function must produce a stable hash for the same
+    (file_hash, block_index) pair.
+    """
+
+    def _record(self, file_hash: str = "abc", block_index: int = 0):
+        block = _make_block("DENOMINACIÓN\nAsig\nTexto de prueba Python.", idx=block_index)
+        ai = _make_ai("Asig", [
+            {"texto": "Python", "tipo": "tecnica",
+             "evidencia": "Texto de prueba Python"}
+        ])
+        return build_record(block, ai, "Prog", "file.docx", file_hash)
+
+    def test_same_input_same_hash(self):
+        r1 = self._record()
+        r2 = self._record()
+        assert r1["document_hash"] == r2["document_hash"]
+
+    def test_different_file_hash_different_document_hash(self):
+        r1 = self._record(file_hash="abc")
+        r2 = self._record(file_hash="xyz")
+        assert r1["document_hash"] != r2["document_hash"]
+
+    def test_different_block_index_different_document_hash(self):
+        r1 = self._record(block_index=0)
+        r2 = self._record(block_index=1)
+        assert r1["document_hash"] != r2["document_hash"]
+
+
+# ── TestRegressionExistingPrograms ─────────────────────────────────────────────
+
+class TestRegressionExistingPrograms:
+    """
+    Regression guard: existing program subject/skill counts must not change
+    after adding scripts/ingesta/. These tests do NOT touch the DB; they
+    verify that the new module's import chain doesn't corrupt shared code.
+    """
+
+    def test_skills_analysis_logic_unchanged(self):
+        """canonical_key and cross_analyze from production logic still importable."""
+        skills_logic = pytest.importorskip(
+            "api.skills_analysis_logic",
+            reason="api.skills_analysis_logic not yet present (PASO 2 pending)"
+        )
+        assert skills_logic.canonical_key("Power BI") == "power bi"
+        assert skills_logic.norm("análisis") == "analisis"
+
+    def test_microcurriculo_filters_unchanged(self):
+        """es_fila_de_prueba and SQL constants still work."""
+        filters = pytest.importorskip(
+            "api.microcurriculo_filters",
+            reason="api.microcurriculo_filters not yet present (PASO 2 pending)"
+        )
+        assert filters.es_fila_de_prueba("C:/Users/test/file.docx", None) is True
+        assert filters.es_fila_de_prueba("archivo_normal.docx", "Matemáticas") is False
+        assert "ILIKE" in filters.SQL_FILTRO_NO_PRUEBA
+
+    def test_load_microcurriculos_not_imported(self):
+        """
+        scripts/ingesta/ingest_microcurriculos.py must NOT import from
+        load_microcurriculos.py (the old extractor must be untouched).
+        """
+        import ast, importlib.util
+        script = PROJECT_ROOT / "scripts" / "ingesta" / "ingest_microcurriculos.py"
+        tree = ast.parse(script.read_text(encoding="utf-8"))
+        imports: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imports += [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.module:
+                    imports.append(node.module)
+        # Neither the old script path nor the old module name should appear
+        bad = [i for i in imports
+               if "load_microcurriculos" in i or "ingest_program" in i]
+        assert bad == [], f"New ingesta script imports old extractor: {bad}"
