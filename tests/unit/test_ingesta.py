@@ -24,6 +24,9 @@ from scripts.ingesta.ingest_microcurriculos import (
     validate_skills,
     build_record,
     discover_files,
+    normalize_skill_text,
+    _find_duplicate_subjects,
+    _select_sample,
 )
 
 
@@ -209,14 +212,14 @@ class TestValidateSkills:
                    "evidencia": "Python para el análisis de datos"}]
         valid, discarded = validate_skills(skills, self._block_text())
         assert len(valid) == 1
-        assert discarded == 0
+        assert len(discarded) == 0
 
     def test_invalid_evidence_discarded(self):
         skills = [{"texto": "TensorFlow", "tipo": "tecnica",
                    "evidencia": "uso de TensorFlow para redes neuronales"}]
         valid, discarded = validate_skills(skills, self._block_text())
         assert len(valid) == 0
-        assert discarded == 1
+        assert len(discarded) == 1
 
     def test_mixed_valid_and_invalid(self):
         skills = [
@@ -227,19 +230,28 @@ class TestValidateSkills:
         ]
         valid, discarded = validate_skills(skills, self._block_text())
         assert len(valid) == 1
-        assert discarded == 1
+        assert len(discarded) == 1
         assert valid[0]["texto"] == "Python"
 
     def test_empty_evidence_discards_skill(self):
         skills = [{"texto": "SQL", "tipo": "tecnica", "evidencia": ""}]
         valid, discarded = validate_skills(skills, self._block_text())
         assert len(valid) == 0
-        assert discarded == 1
+        assert len(discarded) == 1
 
     def test_no_skills_returns_empty(self):
         valid, discarded = validate_skills([], "cualquier texto")
         assert valid == []
-        assert discarded == 0
+        assert len(discarded) == 0
+
+    def test_discarded_is_list_of_dicts(self):
+        skills = [{"texto": "Docker", "tipo": "herramienta",
+                   "evidencia": "contenedores Docker en producción"}]
+        valid, discarded = validate_skills(skills, self._block_text())
+        assert isinstance(discarded, list)
+        assert len(discarded) == 1
+        assert isinstance(discarded[0], dict)
+        assert "texto" in discarded[0]
 
 
 # ── TestBuildRecord ────────────────────────────────────────────────────────────
@@ -331,6 +343,39 @@ class TestBuildRecord:
         rec = build_record(block, ai, "Prog", "f.docx", "h")
         assert rec["n_sub_blocks"] == 1
 
+    def test_diag_field_present(self):
+        block = _make_block("DENOMINACIÓN\nFoo\nTexto.", idx=0)
+        ai = _make_ai("Foo", [])
+        rec = build_record(block, ai, "Prog", "f.docx", "h")
+        assert "_diag" in rec
+        d = rec["_diag"]
+        assert "block_len" in d
+        assert "n_skills_raw" in d
+        assert "n_discarded" in d
+        assert "discarded_samples" in d
+        assert "block_snippet" in d
+
+    def test_diag_all_discarded_stored(self):
+        block = _make_block("DENOMINACIÓN\nFoo\nTexto sin relación.")
+        ai = _make_ai("Foo", [
+            {"texto": "Docker", "tipo": "herramienta", "evidencia": "contenedores en prod"},
+            {"texto": "K8s", "tipo": "herramienta", "evidencia": "orquestación kubernetes"},
+        ])
+        rec = build_record(block, ai, "Prog", "f.docx", "h")
+        # Both should be discarded; _diag must store all
+        assert rec["_diag"]["n_discarded"] == 2
+        assert len(rec["_diag"]["discarded_samples"]) == 2
+
+    def test_all_caps_skill_normalized(self):
+        block = _make_block("DENOMINACIÓN\nFoo\nEl LIDERAZGO es clave para los equipos.")
+        ai = _make_ai("Foo", [
+            {"texto": "LIDERAZGO", "tipo": "transversal",
+             "evidencia": "LIDERAZGO es clave para los equipos"}
+        ])
+        rec = build_record(block, ai, "Prog", "f.docx", "h")
+        if rec["skills"]:
+            assert rec["skills"][0]["texto"] == "Liderazgo"
+
 
 # ── TestDiscoverFiles ──────────────────────────────────────────────────────────
 
@@ -400,6 +445,159 @@ class TestIdempotency:
         r1 = self._record(block_index=0)
         r2 = self._record(block_index=1)
         assert r1["document_hash"] != r2["document_hash"]
+
+
+# ── TestNormalizeSkillText ─────────────────────────────────────────────────────
+
+class TestNormalizeSkillText:
+
+    def test_short_acronym_preserved(self):
+        for acr in ("SEO", "SEM", "SPSS", "TIC", "DFI", "IA", "ERP", "SQL"):
+            assert normalize_skill_text(acr) == acr, f"Acronym {acr!r} should not change"
+
+    def test_all_caps_long_word_to_title(self):
+        assert normalize_skill_text("LIDERAZGO") == "Liderazgo"
+        assert normalize_skill_text("COMERCIO INTERNACIONAL") == "Comercio Internacional"
+        assert normalize_skill_text("GLOBALIZACIÓN") == "Globalización"
+
+    def test_mixed_case_unchanged(self):
+        assert normalize_skill_text("Power BI") == "Power BI"
+        assert normalize_skill_text("Liderazgo") == "Liderazgo"
+
+    def test_nbsp_collapsed(self):
+        result = normalize_skill_text("Comercio\xa0Exterior")
+        assert result == "Comercio Exterior"
+
+    def test_multiple_spaces_collapsed(self):
+        result = normalize_skill_text("Negociación   Internacional")
+        assert result == "Negociación Internacional"
+
+    def test_five_alpha_chars_preserved(self):
+        # Exactly 5 alpha chars → still acronym threshold
+        assert normalize_skill_text("RISKY") == "RISKY"
+
+    def test_six_alpha_chars_converts(self):
+        # 6 alpha chars → not acronym → title case
+        assert normalize_skill_text("PYTHON") == "Python"
+
+
+# ── TestFindDuplicateSubjects ──────────────────────────────────────────────────
+
+class TestFindDuplicateSubjects:
+
+    def _make_records(self, names):
+        recs = []
+        for i, name in enumerate(names):
+            recs.append({
+                "asignatura": name,
+                "skills": [],
+                "clean_text": name,
+            })
+        return recs
+
+    def test_identical_token_sets_detected(self):
+        # Different surface forms, same tokens after normalization
+        recs = self._make_records([
+            "Entorno Legal del Comercio Internacional",
+            "Comercio Internacional Entorno Legal",
+        ])
+        pairs = _find_duplicate_subjects(recs)
+        assert len(pairs) == 1
+
+    def test_high_similarity_detected(self):
+        recs = self._make_records([
+            "Contratación y Fiscalización",
+            "Contratación y Fiscalidad",
+        ])
+        pairs = _find_duplicate_subjects(recs)
+        assert len(pairs) == 1
+
+    def test_completely_different_not_detected(self):
+        recs = self._make_records([
+            "Matemáticas Avanzadas",
+            "Historia del Arte",
+        ])
+        pairs = _find_duplicate_subjects(recs)
+        assert len(pairs) == 0
+
+    def test_jaccard_returned(self):
+        recs = self._make_records([
+            "Innovación y Creatividad",
+            "Creatividad e Innovación",
+        ])
+        pairs = _find_duplicate_subjects(recs)
+        assert len(pairs) == 1
+        i, j, jac = pairs[0]
+        assert 0.0 <= jac <= 1.0
+
+    def test_no_auto_discard(self):
+        # Pairs are listed only; original records must remain unchanged
+        recs = self._make_records([
+            "Innovación y Creatividad",
+            "Creatividad e Innovación",
+        ])
+        before = len(recs)
+        _find_duplicate_subjects(recs)
+        assert len(recs) == before
+
+
+# ── TestSelectSample ───────────────────────────────────────────────────────────
+
+class TestSelectSample:
+
+    def _blocks(self, n):
+        return [{"block_text": f"B{i}", "block_index": i} for i in range(n)]
+
+    def test_n_zero_returns_empty(self):
+        assert _select_sample(self._blocks(5), 0) == []
+
+    def test_n_larger_than_total_returns_all(self):
+        b = self._blocks(3)
+        assert _select_sample(b, 10) == b
+
+    def test_n_one_returns_first(self):
+        result = _select_sample(self._blocks(5), 1)
+        assert len(result) == 1
+        assert result[0]["block_index"] == 0
+
+    def test_n_two_returns_first_and_last(self):
+        b = self._blocks(5)
+        result = _select_sample(b, 2)
+        assert len(result) == 2
+        assert result[0]["block_index"] == 0
+        assert result[-1]["block_index"] == 4
+
+    def test_equispaced(self):
+        b = self._blocks(10)
+        result = _select_sample(b, 3)
+        assert len(result) == 3
+        # Should be 0, 4 or 5, 9 roughly
+        assert result[0]["block_index"] == 0
+        assert result[-1]["block_index"] == 9
+
+    def test_empty_blocks_returns_empty(self):
+        assert _select_sample([], 3) == []
+
+
+# ── TestDiscoverFilesExcluir ───────────────────────────────────────────────────
+
+class TestDiscoverFilesExcluir:
+
+    def test_excluir_removes_named_files(self, tmp_path):
+        (tmp_path / "AsigA.docx").write_text("x")
+        (tmp_path / "AsigB.docx").write_text("x")
+        all_files = discover_files(tmp_path)
+        excluded = {"AsigA.docx"}
+        filtered = [f for f in all_files if f.name not in excluded]
+        assert len(filtered) == 1
+        assert filtered[0].name == "AsigB.docx"
+
+    def test_excluir_unknown_name_detectable(self, tmp_path):
+        (tmp_path / "AsigA.docx").write_text("x")
+        files = discover_files(tmp_path)
+        discovered_names = {f.name for f in files}
+        not_found = [n for n in ["NoExiste.docx"] if n not in discovered_names]
+        assert not_found == ["NoExiste.docx"]
 
 
 # ── TestRegressionExistingPrograms ─────────────────────────────────────────────

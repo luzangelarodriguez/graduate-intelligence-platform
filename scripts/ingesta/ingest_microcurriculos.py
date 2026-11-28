@@ -30,6 +30,10 @@ Verificar esquema DB (solo lectura):
 Apply (escribe en BD, pide "CARGAR"):
     python scripts\\ingesta\\ingest_microcurriculos.py --carpeta ... --programa ... --nivel ... --apply
 
+Muestra y comparación de modelos:
+    python scripts\\ingesta\\ingest_microcurriculos.py --carpeta ... --programa ... --nivel pregrado ^
+        --muestra 5 --comparar-modelos gpt-4o-mini,gpt-4o
+
 Requirements: openai>=1.0, pdfplumber, python-docx, psycopg2
 OPENAI_API_KEY en entorno. DATABASE_URL por getpass (nunca impreso ni en archivos).
 """
@@ -158,6 +162,95 @@ def _norm_evidence(text: str) -> str:
     return re.sub(r"[^\w\s]", " ", base)
 
 
+_SHORT_ACRONYM_RE = re.compile(r'^[A-ZÁÉÍÓÚÑÜ0-9]{1,5}$')
+
+
+def normalize_skill_text(text: str) -> str:
+    """
+    Normalize a skill display name:
+    - Collapse all whitespace variants including \\xa0 and \\u00ad
+    - If ALL letters are uppercase and it is NOT a short acronym (≤5 alpha chars),
+      convert to title case  (e.g. LIDERAZGO → Liderazgo, SEO → SEO)
+    """
+    text = re.sub(r'[\s\xa0\xad\u200b]+', ' ', text).strip()
+    alpha_chars = [c for c in text if c.isalpha()]
+    is_all_caps = bool(alpha_chars) and all(c.isupper() for c in alpha_chars)
+    is_short_acronym = len(alpha_chars) <= 5
+    if is_all_caps and not is_short_acronym:
+        text = text.title()
+    return text
+
+
+def _resolve_canonical_spellings(records: list[dict]) -> None:
+    """
+    For each normalized skill key, pick the most frequent spelling across the
+    whole program and replace all occurrences in-place.
+    """
+    spelling_counts: dict[tuple[str, str], Counter] = {}
+    for rec in records:
+        for s in rec["skills"]:
+            key = (_norm(s["texto"]), s["tipo"])
+            spelling_counts.setdefault(key, Counter())[s["texto"]] += 1
+
+    best: dict[tuple[str, str], str] = {}
+    for key, counts in spelling_counts.items():
+        best[key] = counts.most_common(1)[0][0]
+
+    for rec in records:
+        for s in rec["skills"]:
+            key = (_norm(s["texto"]), s["tipo"])
+            s["texto"] = best.get(key, s["texto"])
+
+
+# ── Duplicate subject detection ───────────────────────────────────────────────
+
+_SUBJECT_STOPWORDS = frozenset({"y", "e", "de", "la", "el", "del", "los", "las", "un", "una", "o"})
+
+
+def _normalize_subject_key(name: str) -> frozenset[str]:
+    tokens = _norm(name).split()
+    return frozenset(t for t in tokens if t not in _SUBJECT_STOPWORDS)
+
+
+def _text_shingles(text: str, k: int = 5) -> set[tuple]:
+    words = _norm(text).split()
+    if len(words) < k:
+        return {tuple(words)}
+    return {tuple(words[i:i+k]) for i in range(len(words) - k + 1)}
+
+
+def _jaccard(a: set, b: set) -> float:
+    if not a and not b:
+        return 1.0
+    u = len(a | b)
+    return len(a & b) / u if u else 0.0
+
+
+def _find_duplicate_subjects(records: list[dict]) -> list[tuple[int, int, float]]:
+    """Return (i, j, jaccard_shingles) for near-duplicate pairs."""
+    import difflib
+    n = len(records)
+    names = [r["asignatura"] for r in records]
+    keys = [_normalize_subject_key(nm) for nm in names]
+    shingles = [_text_shingles(r.get("clean_text", r["asignatura"])) for r in records]
+    pairs: list[tuple[int, int, float]] = []
+    seen: set[tuple[int, int]] = set()
+    for i in range(n):
+        for j in range(i + 1, n):
+            if (i, j) in seen:
+                continue
+            match = False
+            if keys[i] and keys[i] == keys[j]:
+                match = True
+            elif difflib.SequenceMatcher(None, _norm(names[i]), _norm(names[j])).ratio() >= 0.85:
+                match = True
+            if match:
+                seen.add((i, j))
+                jac = _jaccard(shingles[i], shingles[j])
+                pairs.append((i, j, jac))
+    return pairs
+
+
 # ── OpenAI system prompts ─────────────────────────────────────────────────────
 
 _SYSTEM_PROMPT = """\
@@ -175,7 +268,7 @@ Devuelve ÚNICAMENTE un objeto JSON válido con este esquema exacto:
   "competencias": ["competencia 1"],
   "skills": [
     {
-      "texto": "nombre canónico de la skill (mayúsculas correctas: Python, SEO, Power BI)",
+      "texto": "frase nominal de 1-4 palabras en español (salvo nombres propios de herramientas)",
       "tipo": "tecnica|herramienta|metodologia|transversal|dominio",
       "evidencia": "cita literal ≤200 caracteres copiada textualmente del bloque"
     }
@@ -187,16 +280,36 @@ Tipos válidos:
   herramienta— herramienta, app, suite (Excel, Power BI, Shopify, Canva…)
   metodologia— método, marco de trabajo (Scrum, CRISP-DM, Lean Six Sigma…)
   transversal— habilidad blanda/gerencial (Liderazgo, Comunicación…)
-  dominio    — área de conocimiento, no-técnica (Marketing Digital, Comercio Exterior…)
+  dominio    — área de conocimiento, no-técnica (Comercio Exterior, Gestión Pedagógica…)
+
+Fuentes — revisa las tres para extraer skills:
+  1. Resultados de aprendizaje
+  2. Contenidos / temario
+  3. Competencias
+
+Formato de las skills:
+  - Frase nominal de 1-4 palabras en español, salvo nombres propios de herramientas
+    (técnicos: Python, Power BI, Shopify; no técnicos: Comercio Exterior,
+     Negociación Internacional, Didáctica Activa, Planeación Curricular)
+  - Objetivo 6-12 skills por asignatura cuando el texto lo permita; menos si el bloque es breve
+  - NUNCA inventes información que no esté en el texto
 
 Reglas estrictas:
-- NUNCA inventes información que no esté en el texto.
-- La "evidencia" DEBE ser una cita literal (≤200 chars) copiada del bloque.
-- Extrae skills de CUALQUIER dominio (pedagogía, comercio, marketing, tecnología…).
-- NO dupliques skills (deduplica por nombre normalizado).
-- Si una sección dice "No aplica" o está vacía, devuelve lista [].
-- El nombre de la asignatura viene del contenido, NUNCA del nombre del archivo.
-- Devuelve SOLO el JSON, sin prosa adicional.\
+  - La "evidencia" DEBE ser una cita literal (≤200 chars) copiada del bloque
+  - NO dupliques skills (deduplica por nombre normalizado)
+  - Excluye palabras puramente administrativas: evaluación, bibliografía,
+    metodología docente, horas, créditos, semestre, modalidad
+  - Si una sección dice "No aplica" o está vacía, devuelve lista []
+  - El nombre de la asignatura viene del contenido, NUNCA del nombre del archivo
+  - Devuelve SOLO el JSON, sin prosa adicional
+
+Sesgo a corregir — dominio vs herramientas:
+  - Los CONCEPTOS DEL ÁREA son skills válidas igual que las herramientas:
+    comercio electrónico, dirección comercial, plan de exportación,
+    mercados de capitales, negociación internacional, gestión pedagógica, etc.
+  - NO priorices herramientas nombradas sobre conceptos de dominio.
+  - Extrae AL MENOS UNA skill por cada resultado de aprendizaje y por cada
+    tema del temario cuando el texto lo respalde con evidencia literal.\
 """
 
 _SPLIT_SYSTEM_PROMPT = """\
@@ -223,15 +336,36 @@ Reglas:
 
 _SYSTEM_TOKENS: int = 350
 _AVG_OUTPUT_TOKENS: int = 500
-_INPUT_PRICE_PER_M: float = 0.15   # gpt-4o-mini $/1M input tokens
-_OUTPUT_PRICE_PER_M: float = 0.60  # gpt-4o-mini $/1M output tokens
+_MODEL_PRICES: dict[str, tuple[float, float]] = {
+    "gpt-4o-mini":  (0.15,   0.60),
+    "gpt-4o":       (5.00,  15.00),
+    "gpt-4-turbo": (10.00,  30.00),
+    "gpt-4":       (30.00,  60.00),
+}
+# Keep for backward compat within estimate_cost default
+_INPUT_PRICE_PER_M:  float = _MODEL_PRICES["gpt-4o-mini"][0]
+_OUTPUT_PRICE_PER_M: float = _MODEL_PRICES["gpt-4o-mini"][1]
 _MAX_BLOCK_CHARS: int = 20_000     # ~5000 input tokens — above this, sub-chunk
 _OVERLAP_CHARS: int = 500
 _AI_SPLIT_MIN_CHARS: int = 6_000   # files shorter than this are single-subject
 
 
-def estimate_cost(blocks: list[dict]) -> tuple[int, float]:
+def estimate_cost(
+    blocks: list[dict],
+    model: str = "gpt-4o-mini",
+    precio_input: float | None = None,
+    precio_output: float | None = None,
+) -> tuple[int, float]:
     """Return (total_input_tokens, estimated_usd)."""
+    if precio_input is None or precio_output is None:
+        prices = _MODEL_PRICES.get(model)
+        if prices is None:
+            raise ValueError(
+                f"Modelo {model!r} no está en _MODEL_PRICES. "
+                f"Pasa --precio-input y --precio-output."
+            )
+        precio_input, precio_output = prices
+
     total_input = 0
     for b in blocks:
         text_tokens = len(b["block_text"]) // 4
@@ -241,9 +375,71 @@ def estimate_cost(blocks: list[dict]) -> tuple[int, float]:
         max(1, (len(b["block_text"]) + _MAX_BLOCK_CHARS - 1) // _MAX_BLOCK_CHARS)
         for b in blocks
     ) * _AVG_OUTPUT_TOKENS
-    usd = (total_input / 1_000_000 * _INPUT_PRICE_PER_M
-           + total_output / 1_000_000 * _OUTPUT_PRICE_PER_M)
+    usd = (total_input / 1_000_000 * precio_input
+           + total_output / 1_000_000 * precio_output)
     return total_input, usd
+
+
+def _select_sample(blocks: list[dict], n: int) -> list[dict]:
+    """Select N equispaced blocks (by index) from the list."""
+    if n <= 0 or not blocks:
+        return []
+    if n >= len(blocks):
+        return list(blocks)
+    if n == 1:
+        return [blocks[0]]
+    indices = {round(i * (len(blocks) - 1) / (n - 1)) for i in range(n)}
+    return [blocks[idx] for idx in sorted(indices)]
+
+
+def _compare_models_on_sample(
+    sample_blocks: list[dict],
+    programa: str,
+    models: list[str],
+    prices: dict[str, tuple[float, float]],
+    custom_prices: dict[str, tuple[float, float]] | None = None,
+) -> None:
+    """Run each model on the sample blocks and print a side-by-side comparison."""
+    import time
+    all_prices = dict(prices)
+    if custom_prices:
+        all_prices.update(custom_prices)
+
+    results_by_model: dict[str, list[dict]] = {}
+    costs_by_model: dict[str, float] = {}
+    for model in models:
+        results_by_model[model] = []
+        costs_by_model[model] = 0.0
+
+    for b in sample_blocks:
+        print(f"\n  Bloque [{b['block_index']}] {b.get('source_file','?')!r}"
+              f"  ({len(b['block_text']):,} chars)")
+        for model in models:
+            t0 = time.time()
+            ai = call_openai(b["block_text"], programa, model=model)
+            elapsed = time.time() - t0
+            rec = build_record(b, ai, programa, b.get("source_file", "?"), b.get("file_hash", ""))
+            results_by_model[model].append(rec)
+            inp_p, out_p = all_prices.get(model, (0.0, 0.0))
+            n_sub = max(1, (len(b["block_text"]) + _MAX_BLOCK_CHARS - 1) // _MAX_BLOCK_CHARS)
+            toks = (_SYSTEM_TOKENS + len(b["block_text"]) // 4) * n_sub
+            cost = toks / 1_000_000 * inp_p + _AVG_OUTPUT_TOKENS * n_sub / 1_000_000 * out_p
+            costs_by_model[model] += cost
+
+            skills_txt = ", ".join(s["texto"] for s in rec["skills"]) or "(ninguna)"
+            disc = rec["n_discarded_skills"]
+            print(f"    {model} ({elapsed:.1f}s, ~${cost:.5f}):")
+            print(f"      asig={rec['asignatura']!r}  skills={len(rec['skills'])}"
+                  f"  descartadas={disc}")
+            print(f"      {skills_txt}")
+
+    print("\n── Resumen --comparar-modelos ────────────────────────────────────")
+    for model in models:
+        recs = results_by_model[model]
+        total_sk = sum(len(r["skills"]) for r in recs)
+        total_disc = sum(r["n_discarded_skills"] for r in recs)
+        print(f"  {model}: {total_sk} skills totales  "
+              f"{total_disc} descartadas  costo_est=${costs_by_model[model]:.4f}")
 
 
 # ── File extraction ───────────────────────────────────────────────────────────
@@ -663,19 +859,19 @@ def evidence_in_text(evidencia: str, block_text: str) -> bool:
 def validate_skills(
     skills_raw: list[dict],
     block_text: str,
-) -> tuple[list[dict], int]:
+) -> tuple[list[dict], list[dict]]:
     """
     Filter skills whose 'evidencia' cannot be found in block_text.
-    Returns (valid_skills, n_discarded).
+    Returns (valid_skills, discarded_skills).
     """
     valid: list[dict] = []
-    discarded = 0
+    discarded: list[dict] = []
     for s in skills_raw:
         ev = s.get("evidencia", "")
         if evidence_in_text(ev, block_text):
             valid.append(s)
         else:
-            discarded += 1
+            discarded.append(s)
     return valid, discarded
 
 
@@ -701,7 +897,7 @@ def build_record(
                 break
 
     skills_raw = ai.get("skills") or []
-    skills_valid, n_discarded = validate_skills(skills_raw, block_text)
+    skills_valid, discarded_items = validate_skills(skills_raw, block_text)
 
     skills_normalized: list[dict] = []
     seen_norm: set[str] = set()
@@ -712,6 +908,7 @@ def build_record(
         if not texto:
             continue
         tipo = tipo if tipo in _TIPO_VALID else "dominio"
+        texto = normalize_skill_text(texto)
         norm_key = _norm(texto)
         if norm_key in seen_norm:
             continue
@@ -736,7 +933,20 @@ def build_record(
         "contenidos": (ai.get("contenidos") or [])[:25],
         "competencias": (ai.get("competencias") or [])[:15],
         "skills": skills_normalized,
-        "n_discarded_skills": n_discarded,
+        "n_discarded_skills": len(discarded_items),
+        "_diag": {
+            "block_len": len(block_text),
+            "block_snippet": block_text[:300],
+            "n_skills_raw": len(skills_raw),
+            "n_discarded": len(discarded_items),
+            "discarded_samples": [
+                {"texto": d.get("texto", ""), "evidencia": d.get("evidencia", "")}
+                for d in discarded_items
+            ],
+            "n_resultados": len(ai.get("resultados_aprendizaje") or []),
+            "n_contenidos": len(ai.get("contenidos") or []),
+            "n_competencias": len(ai.get("competencias") or []),
+        },
         "n_sub_blocks": int(ai.get("_n_sub_blocks") or 1),
         "clean_text": block_text,
         "source_document": Path(source_doc_name).name,
@@ -750,15 +960,20 @@ def build_record(
 
 # ── Preview stats ─────────────────────────────────────────────────────────────
 
-def print_preview(records: list[dict], file_origins: dict[str, list[str]]) -> None:
+def print_preview(
+    records: list[dict],
+    file_origins: dict[str, list[str]],
+    excluded_files: list[str] = (),
+) -> None:
     n = len(records)
     all_skills = [s["texto"] for r in records for s in r["skills"]]
     total_discarded = sum(r["n_discarded_skills"] for r in records)
+    total_raw = sum(r.get("_diag", {}).get("n_skills_raw", 0) for r in records)
     per_asig = [len(r["skills"]) for r in records]
     min_sk = min(per_asig) if per_asig else 0
     max_sk = max(per_asig) if per_asig else 0
     avg_sk = round(sum(per_asig) / n, 1) if n else 0
-    zero_skills = [r["asignatura"] for r in records if not r["skills"]]
+    zero_skills_records = [r for r in records if not r["skills"]]
     top25 = Counter(all_skills).most_common(25)
     consolidados = {r["source_document"] for r in records if r["is_consolidado"]}
     ai_split = {r["source_document"] for r in records if r.get("split_method") == "ai"}
@@ -770,8 +985,11 @@ def print_preview(records: list[dict], file_origins: dict[str, list[str]]) -> No
     print("│  DRY-RUN — scripts/ingesta/ingest_microcurriculos.py" + " " * 15 + "│")
     print("└" + "─" * 68 + "┘")
     print(f"  Programa      : {records[0]['programa'] if records else '?'}")
+    if excluded_files:
+        print(f"  Excluidos (--excluir): {', '.join(excluded_files)}")
     print(f"  Asignaturas   : {n}")
     print(f"  Skills totales: {len(all_skills)}")
+    print(f"  Skills antes de validar: {total_raw}  → válidas: {len(all_skills)}")
     print(f"  Skills/asig   : min={min_sk}  prom={avg_sk}  máx={max_sk}")
     print(f"  Descartadas por evidencia: {total_discarded}")
 
@@ -796,11 +1014,23 @@ def print_preview(records: list[dict], file_origins: dict[str, list[str]]) -> No
         for asig, n_sub in sub_blocked:
             print(f"  {n_sub} sub-bloques  {asig!r}")
 
-    if zero_skills:
+    if zero_skills_records:
         print()
         print("── Asignaturas con 0 skills ─────────────────────────────────────")
-        for a in zero_skills:
-            print(f"  ⚠  {a}")
+        for r in zero_skills_records:
+            d = r.get("_diag", {})
+            print(f"  ⚠  {r['asignatura']}")
+            print(f"     bloque={d.get('block_len', 0):,} chars  "
+                  f"RA={d.get('n_resultados', 0)}  "
+                  f"contenidos={d.get('n_contenidos', 0)}  "
+                  f"competencias={d.get('n_competencias', 0)}")
+            print(f"     skills devueltas por modelo: {d.get('n_skills_raw', 0)}  "
+                  f"descartadas por evidencia: {d.get('n_discarded', 0)}")
+            for samp in d.get("discarded_samples", []):
+                print(f"     ✗ {samp['texto']!r}  ev={samp['evidencia']!r}")
+            snippet = d.get("block_snippet", "")
+            if snippet:
+                print(f"     [bloque] {snippet.replace(chr(10), ' ')[:300]!r}")
 
     prog_acad = [r["asignatura"] for r in records
                  if re.match(r"PROGRAMA\s+ACAD", r["asignatura"], re.IGNORECASE)]
@@ -811,16 +1041,14 @@ def print_preview(records: list[dict], file_origins: dict[str, list[str]]) -> No
         for a in prog_acad:
             print(f"  ✗  {a!r}")
 
-    norm_names: dict[str, list[str]] = {}
-    for r in records:
-        k = _norm(r["asignatura"])
-        norm_names.setdefault(k, []).append(r["asignatura"])
-    dups = {k: v for k, v in norm_names.items() if len(v) > 1}
-    if dups:
+    dup_pairs = _find_duplicate_subjects(records)
+    if dup_pairs:
         print()
-        print("── Posibles duplicados de asignatura ────────────────────────────")
-        for k, names in list(dups.items())[:10]:
-            print(f"  canonical={k!r}: {names}")
+        print("── Posibles duplicados de asignatura (solo listado — no se descartan) ─")
+        for i, j, jac in dup_pairs[:10]:
+            print(f"  [{i}] {records[i]['asignatura']!r}")
+            print(f"  [{j}] {records[j]['asignatura']!r}")
+            print(f"       solapamiento de texto (Jaccard 5-gramas): {jac:.2f}")
 
     if top25:
         print()
@@ -837,9 +1065,11 @@ def print_preview(records: list[dict], file_origins: dict[str, list[str]]) -> No
     out_data = {
         "_generated": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "programa": records[0]["programa"] if records else "",
+        "excluded_files": list(excluded_files),
         "stats": {
             "n_asignaturas": n,
             "n_skills_total": len(all_skills),
+            "n_skills_raw": total_raw,
             "n_discarded_evidence": total_discarded,
             "skills_per_asig": {"min": min_sk, "avg": avg_sk, "max": max_sk},
         },
@@ -850,6 +1080,7 @@ def print_preview(records: list[dict], file_origins: dict[str, list[str]]) -> No
                 "semestre": r["semestre"],
                 "creditos": r["creditos"],
                 "n_skills": len(r["skills"]),
+                "n_skills_raw": r.get("_diag", {}).get("n_skills_raw", 0),
                 "skills": [s["texto"] for s in r["skills"]],
                 "n_discarded": r["n_discarded_skills"],
                 "split_method": r.get("split_method", "single"),
@@ -992,6 +1223,22 @@ def main() -> None:
                         action="store_true",
                         help="Verificar columnas y restricciones UNIQUE en DB (solo lectura)")
     parser.add_argument("--model",    default="gpt-4o-mini")
+    parser.add_argument("--muestra", type=int, default=0, metavar="N",
+                        help="Usar N bloques equiespaciados en lugar de todos")
+    parser.add_argument(
+        "--excluir", default="",
+        metavar="ARCHIVO1,ARCHIVO2",
+        help="Nombres de archivo exactos (sin ruta) a omitir, separados por coma"
+    )
+    parser.add_argument("--comparar-modelos", dest="comparar_modelos", default="",
+                        metavar="A,B",
+                        help="Comparar dos modelos sobre la muestra (requiere --muestra)")
+    parser.add_argument("--precio-input",  dest="precio_input",  type=float, default=None,
+                        metavar="USD_PER_M",
+                        help="Precio input $/1M tokens (requerido si --model no está en _MODEL_PRICES)")
+    parser.add_argument("--precio-output", dest="precio_output", type=float, default=None,
+                        metavar="USD_PER_M",
+                        help="Precio output $/1M tokens (requerido si --model no está en _MODEL_PRICES)")
     args = parser.parse_args()
 
     carpeta = Path(args.carpeta)
@@ -1043,6 +1290,22 @@ def main() -> None:
     if not files:
         sys.exit("ERROR: No se encontraron archivos .docx/.pdf")
     print(f"  {len(files)} archivo(s): {[f.name for f in files]}")
+
+    excluded_names: list[str] = []
+    if args.excluir:
+        excluded_names = [n.strip() for n in args.excluir.split(",") if n.strip()]
+        discovered_names = {f.name for f in files}
+        not_found = [n for n in excluded_names if n not in discovered_names]
+        if not_found:
+            sys.exit(
+                f"ERROR --excluir: los siguientes archivos no existen en la carpeta:\n"
+                + "\n".join(f"  ✗  {n}" for n in not_found)
+            )
+        before = len(files)
+        files = [f for f in files if f.name not in set(excluded_names)]
+        for name in excluded_names:
+            print(f"  [excluido por --excluir]  {name}")
+        print(f"  {before} → {len(files)} archivo(s) tras exclusión")
 
     # 2. Extract text and split into blocks
     print("\n[2/5] Extrayendo texto y dividiendo en bloques …")
@@ -1099,8 +1362,38 @@ def main() -> None:
 
     print(f"  Total bloques: {len(all_blocks)}")
 
+    # Apply --muestra
+    if args.muestra > 0:
+        original_n = len(all_blocks)
+        all_blocks = _select_sample(all_blocks, args.muestra)
+        print(f"  --muestra {args.muestra}: usando {len(all_blocks)}/{original_n} bloques")
+
+    # --comparar-modelos: short-circuit, compare and exit
+    if args.comparar_modelos:
+        compare_models = [m.strip() for m in args.comparar_modelos.split(",") if m.strip()]
+        if len(compare_models) < 2:
+            sys.exit("ERROR: --comparar-modelos requiere al menos dos modelos, ej: gpt-4o-mini,gpt-4o")
+        custom_prices: dict[str, tuple[float, float]] = {}
+        if args.precio_input is not None and args.precio_output is not None:
+            for m in compare_models:
+                custom_prices[m] = (args.precio_input, args.precio_output)
+        for m in compare_models:
+            if m not in _MODEL_PRICES and m not in custom_prices:
+                sys.exit(
+                    f"ERROR: modelo {m!r} no está en _MODEL_PRICES. "
+                    f"Pasa --precio-input y --precio-output."
+                )
+        print(f"\n[comparar-modelos] {compare_models}  sobre {len(all_blocks)} bloques …")
+        _compare_models_on_sample(all_blocks, args.programa, compare_models,
+                                  _MODEL_PRICES, custom_prices or None)
+        return
+
     # 3. Confirm OpenAI cost
-    total_input_tokens, est_usd = estimate_cost(all_blocks)
+    total_input_tokens, est_usd = estimate_cost(
+        all_blocks, model=args.model,
+        precio_input=args.precio_input,
+        precio_output=args.precio_output,
+    )
     uncached = [b for b in all_blocks
                 if _load_cache().get(_block_hash(b["block_text"])) is None]
     cached_n = len(all_blocks) - len(uncached)
@@ -1109,7 +1402,7 @@ def main() -> None:
     print(f"  En caché (gratis):  {cached_n}")
     print(f"  A llamar:           {len(uncached)}")
     print(f"  Input tokens est.:  {total_input_tokens:,}")
-    print(f"  Costo estimado:     ${est_usd:.4f} USD (gpt-4o-mini)")
+    print(f"  Costo estimado:     ${est_usd:.4f} USD ({args.model})")
     if uncached:
         resp = input("  ¿Continuar? [s/N]: ").strip().lower()
         if resp not in {"s", "si", "sí", "y", "yes"}:
@@ -1136,10 +1429,13 @@ def main() -> None:
               f"  skills={len(rec['skills'])}{sub_msg}{disc_msg}")
     print(f"  {len(records)} asignatura(s) extraídas")
 
+    # Resolve canonical spellings across all records before preview
+    _resolve_canonical_spellings(records)
+
     # 5. Dry-run preview
     print("\n[5/5] Generando vista previa …")
     if records:
-        print_preview(records, file_origins)
+        print_preview(records, file_origins, excluded_files=excluded_names)
     else:
         print("  No hay asignaturas para mostrar.")
         return
