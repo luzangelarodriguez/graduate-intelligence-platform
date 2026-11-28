@@ -343,16 +343,23 @@ Tipos válidos:
   transversal— habilidad blanda/gerencial (Liderazgo, Comunicación…)
   dominio    — área de conocimiento, no-técnica (Comercio Exterior, Gestión Pedagógica…)
 
-Fuentes — revisa las tres para extraer skills:
+Fuentes — extrae ÚNICAMENTE de estas secciones:
   1. Resultados de aprendizaje
   2. Contenidos / temario
   3. Competencias
+  4. Actividades de aprendizaje de la asignatura
+
+Ignora completamente (no extraigas skills de):
+  - Perfil, formación o experiencia del profesorado/docente
+  - Bibliografía, referencias y recursos de apoyo
+  - Criterios, instrumentos y sistemas de evaluación (a menos que describan una habilidad del estudiante)
+  - Cronogramas, tablas administrativas, datos de contacto
 
 Formato de las skills:
   - Frase nominal de 1-4 palabras en español, salvo nombres propios de herramientas
     (técnicos: Python, Power BI, Shopify; no técnicos: Comercio Exterior,
      Negociación Internacional, Didáctica Activa, Planeación Curricular)
-  - Objetivo 6-12 skills por asignatura cuando el texto lo permita; menos si el bloque es breve
+  - Máximo 15 skills por asignatura; objetivo 6-12 cuando el texto lo permita; menos si el bloque es breve
   - NUNCA inventes información que no esté en el texto
 
 Reglas estrictas:
@@ -1057,6 +1064,39 @@ def validate_skills(
 
 _TIPO_VALID = {"tecnica", "herramienta", "metodologia", "transversal", "dominio"}
 
+_ROMAN_NUMERALS: frozenset[str] = frozenset({
+    "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X",
+    "XI", "XII", "XIII", "XIV", "XV",
+})
+
+_ASIG_STOPWORDS: frozenset[str] = frozenset({
+    "a", "al", "con", "de", "del", "e", "el", "en", "la", "las",
+    "lo", "los", "o", "para", "por", "un", "una", "y",
+})
+
+
+def _title_case_asignatura(name: str) -> str:
+    alpha = [c for c in name if c.isalpha()]
+    if not alpha or not all(c.isupper() for c in alpha):
+        return name
+    words = name.split()
+    result: list[str] = []
+    for i, word in enumerate(words):
+        alpha_chars = [c for c in word if c.isalpha()]
+        if not alpha_chars:
+            result.append(word)
+        elif word in _ROMAN_NUMERALS:
+            result.append(word)
+        elif word.lower() in _ASIG_STOPWORDS and i > 0:
+            result.append(word.lower())
+        elif word.lower() in _ASIG_STOPWORDS:
+            result.append(word[0].upper() + word[1:].lower())
+        elif all(c.isupper() for c in alpha_chars) and len(alpha_chars) <= 5:
+            result.append(word)
+        else:
+            result.append(word[0].upper() + word[1:].lower())
+    return " ".join(result)
+
 
 def build_record(
     block: dict,
@@ -1066,7 +1106,7 @@ def build_record(
     file_hash: str,
 ) -> dict:
     block_text = block["block_text"]
-    asignatura = (ai.get("asignatura") or "").strip()
+    asignatura = _title_case_asignatura((ai.get("asignatura") or "").strip())
     if not asignatura:
         for line in block_text.splitlines():
             line = line.strip()
@@ -1209,6 +1249,21 @@ def print_preview(
             snippet = d.get("block_snippet", "")
             if snippet:
                 print(f"     [bloque] {snippet.replace(chr(10), ' ')[:300]!r}")
+
+    high_discard_records = [r for r in records if r["n_discarded_skills"] > 10]
+    if high_discard_records:
+        print()
+        print("── Asignaturas con >10 skills descartadas por evidencia ─────────")
+        for r in high_discard_records:
+            d = r.get("_diag", {})
+            print(f"  ⚠  {r['asignatura']}  ({r['n_discarded_skills']} descartadas, "
+                  f"{len(r['skills'])} válidas)")
+            print(f"     bloque={d.get('block_len', 0):,} chars  "
+                  f"sub-chunks={r.get('n_sub_blocks', 1)}  "
+                  f"skills del modelo: {d.get('n_skills_raw', 0)}")
+            for samp in d.get("discarded_samples", [])[:10]:
+                ev_short = samp["evidencia"][:80].replace("\n", " ")
+                print(f"     ✗ {samp['texto']!r}  ev={ev_short!r}")
 
     prog_acad = [r["asignatura"] for r in records
                  if re.match(r"PROGRAMA\s+ACAD", r["asignatura"], re.IGNORECASE)]

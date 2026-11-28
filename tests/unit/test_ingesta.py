@@ -40,6 +40,11 @@ from scripts.ingesta.ingest_microcurriculos import (
     _insert_microcurriculo,
     _insert_skills,
     _insert_especializacion,
+    _title_case_asignatura,
+    _ROMAN_NUMERALS,
+    _ASIG_STOPWORDS,
+    _SYSTEM_PROMPT,
+    print_preview,
 )
 
 
@@ -1214,3 +1219,114 @@ class TestSimilarEspecializacionMatches:
         result = self._similar_matches("Arte y Música", rows)
         # May or may not match by token_sim; just ensure no crash
         assert isinstance(result, list)
+
+
+# ── _title_case_asignatura ─────────────────────────────────────────────────────
+
+class TestTitleCaseAsignatura:
+    def test_all_caps_converted(self):
+        assert _title_case_asignatura("MATEMÁTICAS APLICADAS") == "Matemáticas Aplicadas"
+
+    def test_roman_numeral_i_preserved(self):
+        assert _title_case_asignatura("INVESTIGACIÓN I") == "Investigación I"
+
+    def test_roman_numeral_v_preserved(self):
+        result = _title_case_asignatura("PRÁCTICA V PROYECTO PEDAGÓGICO DOCENTE")
+        assert result == "Práctica V Proyecto Pedagógico Docente"
+
+    def test_sigla_tic_preserved(self):
+        result = _title_case_asignatura("TIC EN EDUCACIÓN")
+        assert result == "TIC en Educación"
+
+    def test_stopword_lowercased(self):
+        assert _title_case_asignatura("ORIENTACIÓN Y TUTORÍA") == "Orientación y Tutoría"
+
+    def test_mixed_case_unchanged(self):
+        assert _title_case_asignatura("Matemáticas Aplicadas") == "Matemáticas Aplicadas"
+
+    def test_first_word_capitalized_even_if_stopword(self):
+        assert _title_case_asignatura("DE LA EDUCACIÓN") == "De la Educación"
+
+    def test_roman_numerals_frozenset_exists(self):
+        assert "V" in _ROMAN_NUMERALS
+        assert "XV" in _ROMAN_NUMERALS
+        assert "XVI" not in _ROMAN_NUMERALS
+
+    def test_asig_stopwords_contains_prepositions(self):
+        assert "de" in _ASIG_STOPWORDS
+        assert "en" in _ASIG_STOPWORDS
+        assert "y" in _ASIG_STOPWORDS
+
+
+# ── _SYSTEM_PROMPT scope and max skills ─────────────────────────────────────────
+
+class TestSystemPromptScope:
+    def test_includes_actividades(self):
+        assert "Actividades" in _SYSTEM_PROMPT
+
+    def test_excludes_profesorado_instruction(self):
+        lower = _SYSTEM_PROMPT.lower()
+        assert "profesorado" in lower or "docente" in lower
+        assert "ignora" in lower
+
+    def test_max_15_skills(self):
+        assert "15" in _SYSTEM_PROMPT
+        assert "Máximo" in _SYSTEM_PROMPT
+
+    def test_excludes_bibliografia(self):
+        lower = _SYSTEM_PROMPT.lower()
+        assert "bibliograf" in lower
+
+    def test_excludes_cronogramas(self):
+        lower = _SYSTEM_PROMPT.lower()
+        assert "cronograma" in lower
+
+
+# ── print_preview high-discard diagnostic ─────────────────────────────────────
+
+class TestHighDiscardPreview:
+    def _make_record(self, asignatura, n_discarded, discarded_samples=None):
+        return {
+            "asignatura": asignatura,
+            "skills": [],
+            "n_discarded_skills": n_discarded,
+            "_diag": {
+                "block_len": 2000,
+                "n_skills_raw": n_discarded,
+                "discarded_samples": discarded_samples or [],
+            },
+            "n_sub_blocks": 1,
+            "semestre": None,
+            "creditos": None,
+            "descripcion": "",
+            "resultados_aprendizaje": [],
+            "contenidos": [],
+            "competencias": [],
+            "programa": "Test",
+            "source_doc": "test.pdf",
+            "source_document": "test.pdf",
+            "document_hash": "abc",
+            "is_consolidado": False,
+        }
+
+    def test_high_discard_asignatura_shown_in_preview(self, capsys):
+        discarded = [
+            {"texto": f"skill {i}", "evidencia": f"evidencia {i}"}
+            for i in range(11)
+        ]
+        records = [self._make_record("Perfil Docente Avanzado", 11, discarded)]
+        print_preview(records, {})
+        captured = capsys.readouterr()
+        assert "Perfil Docente Avanzado" in captured.out
+
+    def test_exactly_10_discarded_not_shown(self, capsys):
+        records = [self._make_record("Asignatura Normal", 10)]
+        print_preview(records, {})
+        captured = capsys.readouterr()
+        assert ">10 skills descartadas" not in captured.out
+
+    def test_11_discarded_shows_section_header(self, capsys):
+        records = [self._make_record("Bibliografía Avanzada", 11)]
+        print_preview(records, {})
+        captured = capsys.readouterr()
+        assert ">10 skills descartadas" in captured.out
