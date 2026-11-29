@@ -1,0 +1,62 @@
+name: Manual DB Size Diagnostics
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "Manual DB Size Diagnostics" → Run workflow.
+# Solo lectura — el script fuerza default_transaction_read_only = on.
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  diagnostics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run DB size diagnostics
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+
+          python scripts/diag/db_tamanos.py | tee /tmp/db_tamanos.txt
+
+          # Verificar que el script reportó modo read-only.
+          REPORTED_MODE=$(grep -m1 "^Mode" /tmp/db_tamanos.txt)
+          echo "Reported: $REPORTED_MODE"
+          if ! echo "$REPORTED_MODE" | grep -q "read-only"; then
+            echo "ERROR: el script no reportó modo read-only (reportó: '$REPORTED_MODE')." >&2
+            exit 1
+          fi
+          echo "Mode check OK: $REPORTED_MODE"
+
+          # Copiar salida de texto al artefacto Markdown si el script no lo hizo
+          if [ ! -f outputs/db_tamanos.md ]; then
+            mkdir -p outputs
+            cp /tmp/db_tamanos.txt outputs/db_tamanos.md
+          fi
+
+      - name: Upload diagnostics report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-tamanos-${{ github.run_id }}
+          path: outputs/db_tamanos.md
+          retention-days: 7
+          if-no-files-found: warn
