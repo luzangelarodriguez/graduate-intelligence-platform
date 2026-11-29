@@ -7,6 +7,27 @@ Usage:
     python scripts/run_acquisition.py --dry-run
     python scripts/run_acquisition.py --domain data_analytics --limit 5
     python scripts/run_acquisition.py --source elempleo --limit 10
+
+    # All queries, four sources — negocios_internacionales full run:
+    python scripts/run_acquisition.py --domain negocios_internacionales \\
+        --source elempleo,magneto,computrabajo,indeed_co --all-queries --limit 20
+
+Flags (new):
+    --all-queries           Use every available query for each domain instead of the
+                            default first 3.  Equivalent to --max-queries <total>.
+    --max-queries N         Run up to N queries per domain (default: 3, minimum: 1).
+                            --all-queries takes precedence when both are given.
+    --source SOURCE[,...]   Comma-separated list of scrapers (default: elempleo).
+                            Sources run in sequence; one that fails is logged and
+                            skipped — it does not abort the remaining sources.
+                            All sources are validated against the known list before
+                            any scraping starts.  --dry-run suppresses DB writes
+                            for every source.
+
+Known sources:
+    elempleo, magneto, magneto_api, computrabajo, indeed_co, occ, torre,
+    ticjob, hirelatam, getonbrd, tecnoempleo, spe, remoterocketship, bebee,
+    simo_cnsc
 """
 from __future__ import annotations
 
@@ -44,6 +65,15 @@ logging.basicConfig(
     datefmt="%Y-%m-%dT%H:%M:%S",
 )
 logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Known sources — validated before any scraping starts
+# ---------------------------------------------------------------------------
+KNOWN_SOURCES: frozenset[str] = frozenset({
+    "elempleo", "magneto", "magneto_api", "computrabajo", "indeed_co",
+    "occ", "torre", "ticjob", "hirelatam", "getonbrd", "tecnoempleo",
+    "spe", "remoterocketship", "bebee", "simo_cnsc",
+})
 
 # ---------------------------------------------------------------------------
 # Hardcoded fallback queries (used when get_academic_search_intelligence() fails)
@@ -162,6 +192,16 @@ def _get_search_terms_for_domain(domain: str, crawler_plans: dict[str, Any] | No
                 if terms:
                     return [str(t) for t in terms if t]
     return FALLBACK_QUERIES.get(domain, ["analista de datos", "business intelligence", "data analyst"])
+
+
+def validate_sources(source_names: list[str]) -> None:
+    """Raise ValueError listing all unknown sources before any scraping starts."""
+    unknown = [s for s in source_names if s not in KNOWN_SOURCES]
+    if unknown:
+        raise ValueError(
+            f"Unknown source(s): {unknown!r}. "
+            f"Known sources: {sorted(KNOWN_SOURCES)}"
+        )
 
 
 def _introspect_columns(conn) -> tuple[set[str], bool]:
@@ -335,17 +375,43 @@ def _insert_job_skills(conn, job_id: int, skills: list[str]) -> None:
                 cur.execute(sql, [job_id, str(skill).strip(), "Unknown", "Unknown", 0.5, "job_evidence", "description"])
 
 
+def _load_scraper(source_name: str):
+    """Return the scrape_jobs function for a source, or None on failure."""
+    try:
+        if source_name == "elempleo":
+            from scrapers.sources.elempleo_scraper import scrape_jobs
+            return scrape_jobs
+        elif source_name == "bebee":
+            from scrapers.sources.bebee_scraper import scrape_jobs
+            return scrape_jobs
+        else:
+            import importlib
+            mod = importlib.import_module(f"scrapers.sources.{source_name}_scraper")
+            return getattr(mod, "scrape_jobs")
+    except Exception as exc:
+        logger.error("Could not load scraper '%s': %s", source_name, exc)
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Main acquisition logic
 # ---------------------------------------------------------------------------
 
 def run_acquisition(
     domains: list[str],
-    source_name: str,
+    source_names: list[str],
     limit: int,
     dry_run: bool,
+    max_queries: int = 3,
 ) -> dict[str, Any]:
-    """Run the full acquisition pipeline."""
+    """Run the full acquisition pipeline.
+
+    source_names are processed in sequence.  A source whose scraper fails to
+    load is recorded in the per-source stats and skipped; the remaining sources
+    still run.  content_hash deduplication is applied across all sources within
+    the same invocation (the existing_hashes set is shared).
+    dry_run suppresses DB writes for every source.
+    """
     # ------------------------------------------------------------------
     # 1. Get crawler plans from academic intelligence
     # ------------------------------------------------------------------
@@ -353,11 +419,9 @@ def run_acquisition(
     try:
         from graduate_intelligence_platform.backend.app.academic_job_acquisition import (
             get_academic_search_intelligence,
-            source_plan_for,
         )
         logger.info("Loading academic search intelligence...")
         intelligence = get_academic_search_intelligence()
-        # intelligence has .programs[] each with .source_plans
         for prog in intelligence.get("programs", []):
             dom = prog.get("domain", "")
             if dom and dom not in crawler_plans_by_domain:
@@ -370,9 +434,9 @@ def run_acquisition(
     # 2. Connect to DB (unless dry-run)
     # ------------------------------------------------------------------
     conn = None
-    db_available = False
     jobs_cols: set[str] = set()
     job_skills_exists = False
+    # existing_hashes is shared across all sources to deduplicate within the run
     existing_hashes: set[str] = set()
 
     if not dry_run:
@@ -382,133 +446,159 @@ def run_acquisition(
             conn.autocommit = False
             jobs_cols, job_skills_exists = _introspect_columns(conn)
             existing_hashes = _existing_hashes(conn)
-            db_available = True
-            logger.info("DB connected. jobs table has %d columns. job_skills exists: %s", len(jobs_cols), job_skills_exists)
+            logger.info(
+                "DB connected. jobs table has %d columns. job_skills exists: %s",
+                len(jobs_cols), job_skills_exists,
+            )
         except Exception as exc:
             logger.warning("DB connection failed (%s) — switching to dry-run mode", exc)
             dry_run = True
 
     # ------------------------------------------------------------------
-    # 3. Load scraper
+    # 3. Resolve per-domain search terms once (shared across sources)
     # ------------------------------------------------------------------
-    scrape_fn = None
-    try:
-        if source_name == "elempleo":
-            from scrapers.sources.elempleo_scraper import scrape_jobs
-            scrape_fn = scrape_jobs
-        elif source_name == "bebee":
-            from scrapers.sources.bebee_scraper import scrape_jobs
-            scrape_fn = scrape_jobs
-        else:
-            # Generic lazy import
-            import importlib
-            mod = importlib.import_module(f"scrapers.sources.{source_name}_scraper")
-            scrape_fn = getattr(mod, "scrape_jobs")
-    except Exception as exc:
-        logger.error("Could not load scraper '%s': %s", source_name, exc)
-        scrape_fn = None
+    domain_terms: dict[str, list[str]] = {}
+    for domain in domains:
+        all_terms = _get_search_terms_for_domain(
+            domain, crawler_plans_by_domain.get(domain)
+        )
+        domain_terms[domain] = all_terms[:max_queries]
 
     # ------------------------------------------------------------------
-    # 4. Run per domain
+    # 4. Run per source, then per domain
     # ------------------------------------------------------------------
-    report_domains: dict[str, Any] = {}
     total_scraped = 0
     total_inserted = 0
     total_duplicates = 0
     total_errors = 0
+    by_source: dict[str, Any] = {}
 
-    for domain in domains:
-        domain_plans = crawler_plans_by_domain.get(domain)
-        search_terms = _get_search_terms_for_domain(domain, domain_plans)
-        selected_terms = search_terms[:3]
+    for source_name in source_names:
+        scrape_fn = _load_scraper(source_name)
 
-        domain_scraped = 0
-        domain_inserted = 0
-        domain_errors = 0
-        domain_queries: list[str] = []
+        source_scraped = 0
+        source_new = 0
+        source_duplicates = 0
+        source_errors = 0
+        source_queries_run = 0
+        source_load_error: str | None = None
 
-        for term in selected_terms:
-            domain_queries.append(term)
-            if scrape_fn is None:
-                logger.error("No scraper available — skipping query '%s'", term)
-                total_errors += 1
-                domain_errors += 1
-                continue
+        if scrape_fn is None:
+            source_load_error = f"Could not load scraper '{source_name}'"
+            logger.error(source_load_error)
+            by_source[source_name] = {
+                "queries_run": 0,
+                "jobs_scraped": 0,
+                "jobs_new": 0,
+                "jobs_duplicates": 0,
+                "errors": 1,
+                "error": source_load_error,
+            }
+            total_errors += 1
+            continue
 
-            jobs: list[dict[str, Any]] = []
-            try:
-                logger.info("Scraping domain=%s query='%s' limit=%d ...", domain, term, limit)
-                jobs = scrape_fn(query=term, limit=limit)
-                logger.info("  → %d jobs returned", len(jobs))
-            except Exception as exc:
-                logger.error("Scraper error for query '%s': %s", term, exc)
-                total_errors += 1
-                domain_errors += 1
-                continue
+        for domain in domains:
+            selected_terms = domain_terms[domain]
 
-            domain_scraped += len(jobs)
-            total_scraped += len(jobs)
-
-            # Deduplicate within this batch
-            seen_in_batch: set[str] = set()
-            new_jobs: list[dict[str, Any]] = []
-            for job in jobs:
-                h = content_hash(job)
-                if h in seen_in_batch or h in existing_hashes:
-                    total_duplicates += 1
-                    continue
-                seen_in_batch.add(h)
-                new_jobs.append((job, h))
-
-            if dry_run:
-                for job, h in new_jobs:
-                    title = job.get("titulo") or job.get("title") or "(no title)"
-                    company = job.get("empresa") or job.get("company") or "(no company)"
-                    print(f"  [DRY-RUN] Would insert: {title!r} @ {company!r} (hash={h[:8]})")
-                domain_inserted += len(new_jobs)
-                total_inserted += len(new_jobs)
-                print(f"domain {domain} | query '{term}' | {len(new_jobs)} new jobs (dry-run)")
-            else:
-                inserted_count = 0
-                for job, h in new_jobs:
-                    payload = _build_insert_payload(
-                        job,
-                        domain=domain,
-                        query=term,
-                        cols=jobs_cols,
-                        job_hash=h,
-                    )
-                    try:
-                        job_id = _insert_job(conn, payload)
-                        if job_id is not None:
-                            existing_hashes.add(h)
-                            inserted_count += 1
-                            # Insert skills
-                            if job_skills_exists:
-                                skills = job.get("skills") or []
-                                if skills:
-                                    _insert_job_skills(conn, job_id, skills)
-                    except Exception as exc:
-                        logger.error("DB insert error for job '%s': %s", job.get("titulo") or job.get("title"), exc)
-                        total_errors += 1
-                        domain_errors += 1
-
+            for term in selected_terms:
+                source_queries_run += 1
+                jobs: list[dict[str, Any]] = []
                 try:
-                    conn.commit()
+                    logger.info(
+                        "Scraping source=%s domain=%s query='%s' limit=%d ...",
+                        source_name, domain, term, limit,
+                    )
+                    jobs = scrape_fn(query=term, limit=limit)
+                    logger.info("  → %d jobs returned", len(jobs))
                 except Exception as exc:
-                    logger.error("Commit failed: %s", exc)
-                    conn.rollback()
+                    logger.error("Scraper error source=%s query='%s': %s", source_name, term, exc)
+                    source_errors += 1
+                    total_errors += 1
+                    continue
 
-                domain_inserted += inserted_count
-                total_inserted += inserted_count
-                logger.info("domain %s | query '%s' | %d new jobs inserted", domain, term, inserted_count)
-                print(f"domain {domain} | query '{term}' | {inserted_count} new jobs inserted")
+                source_scraped += len(jobs)
+                total_scraped += len(jobs)
 
-        report_domains[domain] = {
-            "queries_run": domain_queries,
-            "jobs_scraped": domain_scraped,
-            "jobs_inserted": domain_inserted,
-            "errors": domain_errors,
+                # Deduplicate: existing_hashes covers DB + already-processed jobs
+                # this run (across sources), so duplicates are caught correctly.
+                new_jobs: list[tuple[dict[str, Any], str]] = []
+                for job in jobs:
+                    h = content_hash(job)
+                    if h in existing_hashes:
+                        source_duplicates += 1
+                        total_duplicates += 1
+                        continue
+                    # Mark as seen immediately so the same hash in a later
+                    # source/query within this run is also treated as duplicate.
+                    existing_hashes.add(h)
+                    new_jobs.append((job, h))
+
+                if dry_run:
+                    for job, h in new_jobs:
+                        title = job.get("titulo") or job.get("title") or "(no title)"
+                        company = job.get("empresa") or job.get("company") or "(no company)"
+                        print(
+                            f"  [DRY-RUN] Would insert: {title!r} @ {company!r} "
+                            f"source={source_name} (hash={h[:8]})"
+                        )
+                    source_new += len(new_jobs)
+                    total_inserted += len(new_jobs)
+                    print(
+                        f"domain {domain} | source {source_name} | query '{term}' "
+                        f"| {len(new_jobs)} new jobs (dry-run)"
+                    )
+                else:
+                    inserted_count = 0
+                    for job, h in new_jobs:
+                        payload = _build_insert_payload(
+                            job,
+                            domain=domain,
+                            query=term,
+                            cols=jobs_cols,
+                            job_hash=h,
+                        )
+                        try:
+                            job_id = _insert_job(conn, payload)
+                            if job_id is not None:
+                                inserted_count += 1
+                                if job_skills_exists:
+                                    skills = job.get("skills") or []
+                                    if skills:
+                                        _insert_job_skills(conn, job_id, skills)
+                        except Exception as exc:
+                            logger.error(
+                                "DB insert error source=%s job='%s': %s",
+                                source_name,
+                                job.get("titulo") or job.get("title"),
+                                exc,
+                            )
+                            source_errors += 1
+                            total_errors += 1
+
+                    try:
+                        conn.commit()
+                    except Exception as exc:
+                        logger.error("Commit failed source=%s: %s", source_name, exc)
+                        conn.rollback()
+
+                    source_new += inserted_count
+                    total_inserted += inserted_count
+                    logger.info(
+                        "source=%s domain=%s query='%s' | %d inserted",
+                        source_name, domain, term, inserted_count,
+                    )
+                    print(
+                        f"domain {domain} | source {source_name} | query '{term}' "
+                        f"| {inserted_count} new jobs inserted"
+                    )
+
+        by_source[source_name] = {
+            "queries_run": source_queries_run,
+            "jobs_scraped": source_scraped,
+            "jobs_new": source_new,
+            "jobs_duplicates": source_duplicates,
+            "errors": source_errors,
+            "error": None,
         }
 
     if conn is not None:
@@ -523,8 +613,28 @@ def run_acquisition(
         "total_inserted": total_inserted,
         "total_duplicates": total_duplicates,
         "total_errors": total_errors,
-        "domains": report_domains,
+        "by_source": by_source,
     }
+
+
+def _print_source_summary(by_source: dict[str, Any]) -> None:
+    """Print a per-source summary table."""
+    if not by_source:
+        return
+    header = f"{'Source':<20} {'Queries':>8} {'Scraped':>8} {'New':>8} {'Dupes':>8} {'Errors':>8}"
+    print("\n" + "=" * len(header))
+    print("Per-source summary")
+    print("=" * len(header))
+    print(header)
+    print("-" * len(header))
+    for src, info in by_source.items():
+        err_note = f"  ← {info['error']}" if info.get("error") else ""
+        print(
+            f"{src:<20} {info['queries_run']:>8} {info['jobs_scraped']:>8} "
+            f"{info['jobs_new']:>8} {info['jobs_duplicates']:>8} {info['errors']:>8}"
+            f"{err_note}"
+        )
+    print("=" * len(header))
 
 
 def write_report(stats: dict[str, Any], output_path: Path) -> None:
@@ -542,15 +652,17 @@ def write_report(stats: dict[str, Any], output_path: Path) -> None:
         f"- Total duplicates skipped: {stats['total_duplicates']}",
         f"- Errors: {stats['total_errors']}",
         "",
-        "## By Domain",
+        "## By Source",
     ]
-    for domain, info in stats["domains"].items():
-        lines.append(f"### {domain}")
-        queries_str = ", ".join(f"'{q}'" for q in info["queries_run"])
-        lines.append(f"- Queries run: [{queries_str}]")
+    for src, info in stats.get("by_source", {}).items():
+        lines.append(f"### {src}")
+        lines.append(f"- Queries run: {info['queries_run']}")
         lines.append(f"- Jobs scraped: {info['jobs_scraped']}")
-        lines.append(f"- Jobs inserted: {info['jobs_inserted']}")
+        lines.append(f"- Jobs new: {info['jobs_new']}")
+        lines.append(f"- Duplicates: {info['jobs_duplicates']}")
         lines.append(f"- Errors: {info['errors']}")
+        if info.get("error"):
+            lines.append(f"- Error detail: {info['error']}")
         lines.append("")
 
     output_path.write_text("\n".join(lines), encoding="utf-8")
@@ -572,16 +684,18 @@ def parse_args() -> argparse.Namespace:
         "--domain",
         metavar="DOMAIN",
         default=None,
-        help="Only run for this domain (e.g. data_analytics). Default: all three main domains.",
+        help="Only run for this domain (e.g. data_analytics). Default: all domains.",
     )
     parser.add_argument(
         "--source",
-        metavar="SOURCE",
+        metavar="SOURCE[,SOURCE,...]",
         default="elempleo",
         help=(
-            "Scraper to use (default: elempleo). "
+            "Comma-separated list of scrapers to use (default: elempleo). "
+            "Sources run in sequence; a failed source is skipped, not an abort. "
             "Available: elempleo, magneto, magneto_api, computrabajo, indeed_co, "
-            "occ, torre, ticjob, hirelatam, getonbrd, tecnoempleo, spe, remoterocketship, bebee, simo_cnsc"
+            "occ, torre, ticjob, hirelatam, getonbrd, tecnoempleo, spe, "
+            "remoterocketship, bebee, simo_cnsc"
         ),
     )
     parser.add_argument(
@@ -591,24 +705,70 @@ def parse_args() -> argparse.Namespace:
         metavar="N",
         help="Max jobs per query (default: 10)",
     )
+    parser.add_argument(
+        "--all-queries",
+        action="store_true",
+        default=False,
+        help=(
+            "Use all available queries for each domain instead of the default first 3. "
+            "Takes precedence over --max-queries."
+        ),
+    )
+    parser.add_argument(
+        "--max-queries",
+        type=int,
+        default=3,
+        metavar="N",
+        help="Maximum number of queries to run per domain (default: 3, minimum: 1).",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
 
+    # Validate --max-queries
+    if args.max_queries < 1:
+        print("ERROR: --max-queries must be >= 1", file=sys.stderr)
+        sys.exit(1)
+
+    # Parse and validate sources before doing anything
+    source_names = [s.strip() for s in args.source.split(",") if s.strip()]
+    if not source_names:
+        print("ERROR: --source must specify at least one source", file=sys.stderr)
+        sys.exit(1)
+    try:
+        validate_sources(source_names)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
+
     domains = [args.domain] if args.domain else DEFAULT_DOMAINS
+
+    # Resolve effective max_queries
+    if args.all_queries:
+        # Sentinel: a large number guarantees all terms are used
+        max_queries = 10_000
+    else:
+        max_queries = args.max_queries
+
     logger.info(
-        "Starting acquisition: domains=%s source=%s limit=%d dry_run=%s",
-        domains, args.source, args.limit, args.dry_run,
+        "Starting acquisition: domains=%s sources=%s limit=%d "
+        "max_queries=%s dry_run=%s",
+        domains, source_names, args.limit,
+        "all" if args.all_queries else max_queries,
+        args.dry_run,
     )
 
     stats = run_acquisition(
         domains=domains,
-        source_name=args.source,
+        source_names=source_names,
         limit=args.limit,
         dry_run=args.dry_run,
+        max_queries=max_queries,
     )
+
+    _print_source_summary(stats["by_source"])
 
     output_path = ROOT_DIR / "outputs" / "acquisition_run_report.md"
     write_report(stats, output_path)
