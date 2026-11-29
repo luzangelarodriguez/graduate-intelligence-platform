@@ -55,6 +55,8 @@ from scripts.ingesta.ingest_microcurriculos import (
     _EMPTY,
     _CACHE_VERSION,
     _extraction_cache_key,
+    _normalize_semestre,
+    _ORDINAL_ES_TO_ROMAN,
 )
 
 
@@ -1689,3 +1691,141 @@ class TestApplyReplaceBackupColumns:
                     "skill_original", "skill_domain", "source_document",
                     "lineage", "created_at"):
             assert col in skill_in_backup, f"column {col!r} missing from backup"
+
+# ── _normalize_semestre ───────────────────────────────────────────────────────
+
+class TestNormalizeSemestre:
+    def test_roman_numeral_passthrough(self):
+        assert _normalize_semestre("VIII") == "VIII"
+
+    def test_roman_iv(self):
+        assert _normalize_semestre("IV") == "IV"
+
+    def test_roman_i(self):
+        assert _normalize_semestre("I") == "I"
+
+    def test_cuatrimes_rejected(self):
+        assert _normalize_semestre("CUATRIMES") is None
+
+    def test_cuatrimestre_rejected(self):
+        assert _normalize_semestre("CUATRIMESTRE") is None
+
+    def test_ordinal_octavo(self):
+        assert _normalize_semestre("Octavo") == "VIII"
+
+    def test_ordinal_quinto_semestre(self):
+        assert _normalize_semestre("Quinto Semestre") == "V"
+
+    def test_roman_with_cuatrimestre_suffix(self):
+        assert _normalize_semestre("IV CUATRIMESTRE") == "IV"
+
+    def test_empty_string(self):
+        assert _normalize_semestre("") is None
+
+    def test_none_input(self):
+        assert _normalize_semestre(None) is None
+
+    def test_ordinal_case_insensitive(self):
+        assert _normalize_semestre("OCTAVO") == "VIII"
+
+    def test_ordinal_with_accent(self):
+        assert _normalize_semestre("Séptimo") == "VII"
+
+    def test_ordinal_tercero(self):
+        assert _normalize_semestre("Tercero") == "III"
+
+    def test_ordinal_decimo_accent(self):
+        assert _normalize_semestre("Décimo") == "X"
+
+    def test_roman_in_mixed_case_text(self):
+        # 'VI semestre' → 'VI'
+        assert _normalize_semestre("VI semestre") == "VI"
+
+
+# ── asignatura trailing punctuation ──────────────────────────────────────────
+
+class TestAsignaturaPunctuation:
+    def test_build_record_strips_trailing_period(self):
+        ai = {
+            "asignatura": "Educación y convivencia, dentro y fuera del aula.",
+            "skills": [],
+            "semestre": None, "creditos": None,
+            "descripcion": "",
+            "resultados_aprendizaje": [], "contenidos": [], "competencias": [],
+        }
+        block = {"block_text": "contenido", "block_index": 0, "is_consolidado": False, "split_method": "single"}
+        rec = build_record(block, ai, "Programa", "doc.pdf", "abc123")
+        assert rec["asignatura"] == "Educación y convivencia, dentro y fuera del aula"
+
+    def test_build_record_strips_trailing_comma(self):
+        ai = {
+            "asignatura": "Matemáticas Aplicadas,",
+            "skills": [],
+            "semestre": None, "creditos": None,
+            "descripcion": "",
+            "resultados_aprendizaje": [], "contenidos": [], "competencias": [],
+        }
+        block = {"block_text": "contenido", "block_index": 0, "is_consolidado": False, "split_method": "single"}
+        rec = build_record(block, ai, "Programa", "doc.pdf", "abc123")
+        assert rec["asignatura"] == "Matemáticas Aplicadas"
+
+    def test_build_record_strips_trailing_semicolon(self):
+        ai = {
+            "asignatura": "Ética Profesional;",
+            "skills": [],
+            "semestre": None, "creditos": None,
+            "descripcion": "",
+            "resultados_aprendizaje": [], "contenidos": [], "competencias": [],
+        }
+        block = {"block_text": "contenido", "block_index": 0, "is_consolidado": False, "split_method": "single"}
+        rec = build_record(block, ai, "Programa", "doc.pdf", "abc123")
+        assert rec["asignatura"] == "Ética Profesional"
+
+    def test_norm_asig_strips_trailing_period_for_matching(self):
+        with_period = _norm_asig("Educación y convivencia, dentro y fuera del aula.")
+        without_period = _norm_asig("Educación y convivencia, dentro y fuera del aula")
+        assert with_period == without_period
+
+    def test_norm_asig_strips_trailing_comma(self):
+        assert _norm_asig("Matemáticas,") == _norm_asig("Matemáticas")
+
+    def test_norm_asig_no_change_without_trailing_punct(self):
+        assert _norm_asig("Historia del Arte") == "historia del arte"
+
+    def test_build_record_semestre_cuatrimestre_becomes_none(self):
+        """'CUATRIMESTRE' string must not be stored as semestre."""
+        ai = {
+            "asignatura": "Contabilidad",
+            "skills": [],
+            "semestre": "CUATRIMESTRE", "creditos": None,
+            "descripcion": "",
+            "resultados_aprendizaje": [], "contenidos": [], "competencias": [],
+        }
+        block = {"block_text": "contenido", "block_index": 0, "is_consolidado": False, "split_method": "single"}
+        rec = build_record(block, ai, "Programa", "doc.pdf", "abc123")
+        assert rec["semestre"] is None
+
+    def test_build_record_semestre_ordinal_normalized(self):
+        """'Octavo' semestre → 'VIII'."""
+        ai = {
+            "asignatura": "Finanzas",
+            "skills": [],
+            "semestre": "Octavo", "creditos": None,
+            "descripcion": "",
+            "resultados_aprendizaje": [], "contenidos": [], "competencias": [],
+        }
+        block = {"block_text": "contenido", "block_index": 0, "is_consolidado": False, "split_method": "single"}
+        rec = build_record(block, ai, "Programa", "doc.pdf", "abc123")
+        assert rec["semestre"] == "VIII"
+
+    def test_build_record_semestre_roman_passthrough(self):
+        ai = {
+            "asignatura": "Comercio",
+            "skills": [],
+            "semestre": "IV", "creditos": None,
+            "descripcion": "",
+            "resultados_aprendizaje": [], "contenidos": [], "competencias": [],
+        }
+        block = {"block_text": "contenido", "block_index": 0, "is_consolidado": False, "split_method": "single"}
+        rec = build_record(block, ai, "Programa", "doc.pdf", "abc123")
+        assert rec["semestre"] == "IV"

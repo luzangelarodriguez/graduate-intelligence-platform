@@ -1085,6 +1085,50 @@ _ROMAN_NUMERALS: frozenset[str] = frozenset({
     "XI", "XII", "XIII", "XIV", "XV",
 })
 
+# Spanish ordinals normalized (no accents) → Roman numeral
+_ORDINAL_ES_TO_ROMAN: dict[str, str] = {
+    "primero": "I",   "primera": "I",   "primer": "I",
+    "segundo": "II",  "segunda": "II",
+    "tercero": "III", "tercera": "III", "tercer": "III",
+    "cuarto":  "IV",  "cuarta":  "IV",
+    "quinto":  "V",   "quinta":  "V",
+    "sexto":   "VI",  "sexta":   "VI",
+    "septimo": "VII", "septima": "VII",
+    "octavo":  "VIII","octava":  "VIII",
+    "noveno":  "IX",  "novena":  "IX",
+    "decimo":  "X",   "decima":  "X",
+}
+
+
+def _normalize_semestre(value: str | None) -> str | None:
+    """Return canonical Roman numeral (I–XV) for a semestre value, or None.
+
+    Accepts: Roman numerals, 'IV CUATRIMESTRE' (strips suffix), Spanish ordinals
+    ('Octavo', 'Quinto Semestre').  Rejects cuatrimestre/cuatrimes/empty.
+    """
+    if not value:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    # strip accents for uniform comparison
+    nfd = unicodedata.normalize("NFD", raw)
+    s_no_accent = "".join(c for c in nfd if unicodedata.category(c) != "Mn")
+    tokens_upper = s_no_accent.upper().split()
+    # first token that is a Roman numeral wins
+    for token in tokens_upper:
+        if token in _ROMAN_NUMERALS:
+            return token
+    # check ordinal (whole value or first token)
+    lower = s_no_accent.lower()
+    first_word = lower.split()[0] if lower.split() else ""
+    if lower in _ORDINAL_ES_TO_ROMAN:
+        return _ORDINAL_ES_TO_ROMAN[lower]
+    if first_word in _ORDINAL_ES_TO_ROMAN:
+        return _ORDINAL_ES_TO_ROMAN[first_word]
+    return None
+
+
 _ASIG_STOPWORDS: frozenset[str] = frozenset({
     "a", "al", "con", "de", "del", "e", "el", "en", "la", "las",
     "lo", "los", "o", "para", "por", "un", "una", "y",
@@ -1123,6 +1167,7 @@ def build_record(
 ) -> dict:
     block_text = block["block_text"]
     asignatura = _title_case_asignatura((ai.get("asignatura") or "").strip())
+    asignatura = asignatura.rstrip(".,;")
     if not asignatura:
         for line in block_text.splitlines():
             line = line.strip()
@@ -1161,7 +1206,7 @@ def build_record(
     return {
         "asignatura": asignatura,
         "programa": programa,
-        "semestre": str(ai.get("semestre") or "").strip() or None,
+        "semestre": _normalize_semestre(str(ai.get("semestre") or "").strip()),
         "creditos": str(ai.get("creditos") or "").strip() or None,
         "descripcion": str(ai.get("descripcion") or "").strip(),
         "resultados_aprendizaje": (ai.get("resultados_aprendizaje") or [])[:15],
@@ -1468,6 +1513,7 @@ def _norm_asig(name: str) -> str:
     """Lowercase, strip accents, collapse spaces — for asignatura matching only."""
     s = unicodedata.normalize("NFD", name.lower().strip())
     s = "".join(c for c in s if unicodedata.category(c) != "Mn")
+    s = s.rstrip(".,;")
     return " ".join(s.split())
 
 
