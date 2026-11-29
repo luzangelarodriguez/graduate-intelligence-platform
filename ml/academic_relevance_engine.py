@@ -588,6 +588,38 @@ SKILLS_LOOKUP: List[str] = [
     "excel avanzado", "tablas dinamicas", "pivot",
     "presentaciones ejecutivas", "storytelling con datos",
     "sql avanzado", "pl/sql", "t-sql",
+    # --- Negocios Internacionales / Comercio Exterior ---
+    # Canonical names exactly as the program profile uses them (no tildes).
+    # Variants are additional detection terms for job-vacancy text.
+    "aduanas", "aduana", "aduanero", "agente de aduanas", "dian aduanas",
+    "gestion aduanera",
+    "regimen de importacion", "importacion", "nacionalizacion",
+    "arancel", "arancelaria", "partida arancelaria", "posicion arancelaria",
+    # incoterms variants — fob/cif/exw/dap are ≤5 chars → word-boundary regex
+    "incoterms", "incoterm", "fob", "cif", "exw", "dap",
+    "comercio internacional", "comercio exterior", "comex",
+    "foreign trade", "international trade",
+    "compraventa internacional",
+    "negociacion internacional",
+    "gestion comercial internacional",
+    # logistica — standalone (logistica comercial already present above)
+    "logistica", "logistica internacional", "operacion logistica",
+    # transport docs — bl/awb are ≤5 chars → word-boundary regex
+    "documentacion de transporte", "bl", "bill of lading",
+    "awb", "guia aerea", "manifiesto de carga",
+    "modos de transporte", "carga maritima", "carga aerea",
+    "transporte multimodal",
+    "cadena de abastecimiento", "supply chain", "abastecimiento",
+    "estrategias de internacionalizacion",
+    "tipo de cambio", "divisas", "control cambiario",
+    "mercado de divisas",
+    "ingles de negocios", "business english",
+    "ingles intermedio", "ingles avanzado", "ingles bilingue",
+    # powerbi (space-separated "power bi" already present; no-space variant)
+    "powerbi",
+    "operaciones portuarias",
+    "administracion portuaria",
+    "estructura logistica",
 ]
 
 # Single-character and noise tokens that must never be treated as skills.
