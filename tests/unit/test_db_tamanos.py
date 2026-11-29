@@ -1,8 +1,11 @@
 """
-Unit tests for feat/diag-db-tamanos:
+Unit tests for feat/fix-db-tamanos-queries:
   1. YAML structure of db-tamanos-manual.yml
   2. No write statements in db_tamanos.py
   3. read-only mode enforcement
+  4. SQL column references match actual pg_catalog schemas
+  5. Per-block try/except isolation (one failure does not stop the run)
+  6. WAL and tmp size sections present
 """
 from __future__ import annotations
 
@@ -10,7 +13,7 @@ import ast
 import re
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
@@ -41,13 +44,10 @@ class TestDbTamanosWorkflowStructure:
         self.job = self.data["jobs"]["diagnostics"]
 
     def test_workflow_dispatch_only(self):
-        """Only workflow_dispatch — no schedule, push or pull_request."""
         assert set(self.trigger.keys()) == {"workflow_dispatch"}
 
     def test_no_inputs_required(self):
-        """No required inputs — this workflow needs no parameters."""
         dispatch = self.trigger["workflow_dispatch"]
-        # Either no inputs key, or empty/None
         inputs = dispatch if isinstance(dispatch, dict) else {}
         assert not inputs.get("inputs"), "workflow should have no inputs"
 
@@ -112,27 +112,17 @@ class TestDbTamanosWorkflowStructure:
 # ---------------------------------------------------------------------------
 
 class TestNoWriteStatementsInScript:
-    """db_tamanos.py must not contain any SQL write operations."""
-
-    _FORBIDDEN = re.compile(
-        r"\b(INSERT\s+INTO|UPDATE\s+\w|DELETE\s+FROM|VACUUM|ALTER\s+TABLE"
-        r"|DROP\s+|CREATE\s+|TRUNCATE\s+|GRANT\s+|REVOKE\s+)",
-        re.IGNORECASE,
-    )
-
     _SQL_START = re.compile(
         r"^\s*(SELECT|INSERT|UPDATE|DELETE|SET|SHOW|ALTER|DROP|CREATE|TRUNCATE|VACUUM|GRANT|REVOKE)\b",
         re.IGNORECASE,
     )
 
     def _get_sql_strings(self) -> list[str]:
-        """Extract string literals that look like SQL from the script via AST."""
         source = SCRIPT_PATH.read_text(encoding="utf-8")
         tree = ast.parse(source)
         strings = []
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                # Only check strings that start with a SQL keyword (not docstrings/comments)
                 if self._SQL_START.match(node.value):
                     strings.append(node.value)
         return strings
@@ -168,15 +158,196 @@ class TestNoWriteStatementsInScript:
             )
 
     def test_set_readonly_present(self):
-        """The script must set default_transaction_read_only = on."""
         source = SCRIPT_PATH.read_text(encoding="utf-8")
         assert "default_transaction_read_only" in source
         assert "on" in source.lower()
 
     def test_verify_readonly_present(self):
-        """The script must verify that the read-only setting took effect."""
         source = SCRIPT_PATH.read_text(encoding="utf-8")
         assert "_SQL_VERIFY_READONLY" in source or "SHOW default_transaction_read_only" in source
+
+
+# ---------------------------------------------------------------------------
+# SQL column references — static validation against pg_catalog schemas
+# ---------------------------------------------------------------------------
+
+class TestSqlColumnReferences:
+    """Validate that each SQL constant references columns that actually exist."""
+
+    def _get_sql_constants(self) -> dict[str, str]:
+        """Return {const_name: sql_string} from the module's top-level assignments."""
+        source = SCRIPT_PATH.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        result = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if (
+                        isinstance(target, ast.Name)
+                        and target.id.startswith("_SQL_")
+                        and isinstance(node.value, ast.Constant)
+                        and isinstance(node.value.value, str)
+                    ):
+                        result[target.id] = node.value.value
+        return result
+
+    def test_top_tables_uses_nspname_not_schemaname(self):
+        """pg_class does not have 'schemaname'; must use pg_namespace.nspname."""
+        constants = self._get_sql_constants()
+        sql = constants.get("_SQL_TOP_TABLES", "")
+        # Must NOT use bare 'schemaname' (which would reference a non-existent column
+        # on pg_class). It must join pg_namespace and use nspname.
+        bare_schemaname = re.search(r'\bschemaname\b', sql)
+        uses_nspname = re.search(r'\bnspname\b', sql, re.IGNORECASE)
+        assert not bare_schemaname, (
+            "_SQL_TOP_TABLES must not reference 'schemaname' "
+            "(pg_class has no such column); use pg_namespace.nspname"
+        )
+        assert uses_nspname, (
+            "_SQL_TOP_TABLES must use pg_namespace.nspname to build the schema-qualified name"
+        )
+
+    def test_top_tables_joins_pg_namespace(self):
+        constants = self._get_sql_constants()
+        sql = constants.get("_SQL_TOP_TABLES", "")
+        assert re.search(r'\bpg_namespace\b', sql, re.IGNORECASE), (
+            "_SQL_TOP_TABLES must JOIN pg_namespace to resolve schema names"
+        )
+
+    def test_top_indexes_uses_valid_pg_stat_user_indexes_columns(self):
+        """pg_stat_user_indexes has schemaname, indexrelname, relname, indexrelid."""
+        constants = self._get_sql_constants()
+        sql = constants.get("_SQL_TOP_INDEXES", "")
+        for col in ("schemaname", "indexrelname", "relname", "indexrelid"):
+            assert col in sql, f"_SQL_TOP_INDEXES expected column '{col}'"
+
+    def test_bloat_uses_valid_pg_stat_user_tables_columns(self):
+        """pg_stat_user_tables has schemaname, relname, n_dead_tup, n_live_tup,
+        last_autovacuum."""
+        constants = self._get_sql_constants()
+        sql = constants.get("_SQL_BLOAT", "")
+        for col in ("schemaname", "relname", "n_dead_tup", "n_live_tup", "last_autovacuum"):
+            assert col in sql, f"_SQL_BLOAT expected column '{col}'"
+
+    def test_wal_size_uses_pg_ls_waldir(self):
+        constants = self._get_sql_constants()
+        sql = constants.get("_SQL_WAL_SIZE", "")
+        assert "pg_ls_waldir" in sql.lower(), "_SQL_WAL_SIZE must use pg_ls_waldir()"
+
+    def test_tmp_size_uses_pg_ls_tmpdir(self):
+        constants = self._get_sql_constants()
+        sql = constants.get("_SQL_TMP_SIZE", "")
+        assert "pg_ls_tmpdir" in sql.lower(), "_SQL_TMP_SIZE must use pg_ls_tmpdir()"
+
+    def test_verify_readonly_uses_show(self):
+        constants = self._get_sql_constants()
+        sql = constants.get("_SQL_VERIFY_READONLY", "")
+        assert sql.strip().upper().startswith("SHOW"), (
+            "_SQL_VERIFY_READONLY must be a SHOW command"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Per-block isolation: one failure must not stop the whole run
+# ---------------------------------------------------------------------------
+
+class TestPerBlockIsolation:
+    """main() must continue running even when individual catalog queries fail."""
+
+    def _make_mock_conn(self, failing_sql_patterns: list[str] = None) -> MagicMock:
+        """Return a mock conn that raises for SQL matching any pattern in failing_sql_patterns."""
+        failing_sql_patterns = failing_sql_patterns or []
+        mock_conn = MagicMock()
+        last_sql: list[str] = []
+
+        class _Cursor:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def execute(self, sql, params=None):
+                last_sql.clear()
+                last_sql.append(sql)
+                for pat in failing_sql_patterns:
+                    if pat.lower() in sql.lower():
+                        raise Exception(f"simulated failure for: {pat}")
+            def fetchall(self):
+                sql = last_sql[0] if last_sql else ""
+                if "default_transaction_read_only" in sql.lower():
+                    return [{"default_transaction_read_only": "on"}]
+                if "pg_database_size" in sql:
+                    return [{"db_name": "test", "db_size_pretty": "100 MB",
+                             "db_size_bytes": 100}]
+                if "pg_ls_waldir" in sql:
+                    return [{"wal_size": "50 MB"}]
+                if "pg_ls_tmpdir" in sql:
+                    return [{"tmp_size": "2 MB"}]
+                return []
+
+        mock_conn.cursor.return_value = _Cursor()
+        return mock_conn
+
+    def test_top_tables_failure_does_not_abort_run(self, capsys):
+        sys.path.insert(0, str(ROOT_DIR))
+        from importlib import reload
+        import scripts.diag.db_tamanos as mod
+        reload(mod)
+
+        from unittest.mock import mock_open as _mock_open
+
+        mock_conn = self._make_mock_conn(failing_sql_patterns=["pg_namespace"])
+
+        with (
+            patch("scripts.diag.db_tamanos.connect", return_value=mock_conn),
+            patch("pathlib.Path.mkdir"),
+            patch("builtins.open", _mock_open()),
+        ):
+            result = mod.main()
+
+        # Should complete (return 0 or finish without raising), not die on the error
+        captured = capsys.readouterr()
+        assert "top_tables no disponible" in captured.out
+        assert result == 0
+
+    def test_wal_failure_does_not_abort_run(self, capsys):
+        sys.path.insert(0, str(ROOT_DIR))
+        from importlib import reload
+        import scripts.diag.db_tamanos as mod
+        reload(mod)
+
+        from unittest.mock import mock_open as _mock_open
+
+        mock_conn = self._make_mock_conn(failing_sql_patterns=["pg_ls_waldir"])
+
+        with (
+            patch("scripts.diag.db_tamanos.connect", return_value=mock_conn),
+            patch("pathlib.Path.mkdir"),
+            patch("builtins.open", _mock_open()),
+        ):
+            result = mod.main()
+
+        captured = capsys.readouterr()
+        assert "sin permiso" in captured.out or "pg_wal" in captured.out
+        assert result == 0
+
+    def test_tmp_failure_does_not_abort_run(self, capsys):
+        sys.path.insert(0, str(ROOT_DIR))
+        from importlib import reload
+        import scripts.diag.db_tamanos as mod
+        reload(mod)
+
+        from unittest.mock import mock_open as _mock_open
+
+        mock_conn = self._make_mock_conn(failing_sql_patterns=["pg_ls_tmpdir"])
+
+        with (
+            patch("scripts.diag.db_tamanos.connect", return_value=mock_conn),
+            patch("pathlib.Path.mkdir"),
+            patch("builtins.open", _mock_open()),
+        ):
+            result = mod.main()
+
+        captured = capsys.readouterr()
+        assert "sin permiso" in captured.out or "pgsql_tmp" in captured.out
+        assert result == 0
 
 
 # ---------------------------------------------------------------------------
@@ -187,66 +358,64 @@ class TestReadOnlyMode:
     """main() must print 'Mode: read-only' and enforce read-only connection."""
 
     def _make_mock_conn(self, readonly_value: str = "on") -> MagicMock:
-        """Return a mock connection whose cursor responds by SQL type."""
         mock_conn = MagicMock()
         last_sql: list[str] = []
 
         class _Cursor:
-            def __enter__(self):
-                return self
-            def __exit__(self, *a):
-                return False
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
             def execute(self, sql, params=None):
                 last_sql.clear()
                 last_sql.append(sql)
             def fetchall(self):
                 sql = last_sql[0] if last_sql else ""
-                if "default_transaction_read_only" in sql.upper():
+                if "default_transaction_read_only" in sql.lower():
                     return [{"default_transaction_read_only": readonly_value}]
-                # db_size query
                 if "pg_database_size" in sql:
-                    return [{"db_name": "test", "db_size_pretty": "100 MB", "db_size_bytes": 100}]
-                # Return empty for all other catalog/data queries
+                    return [{"db_name": "test", "db_size_pretty": "100 MB",
+                             "db_size_bytes": 100}]
                 return []
 
         mock_conn.cursor.return_value = _Cursor()
         return mock_conn
 
     def test_mode_line_printed_first(self, capsys):
-        """'Mode: read-only' must appear in stdout."""
         sys.path.insert(0, str(ROOT_DIR))
-        from scripts.diag.db_tamanos import main
+        from importlib import reload
+        import scripts.diag.db_tamanos as mod
+        reload(mod)
         from unittest.mock import mock_open as _mock_open
 
         mock_conn = self._make_mock_conn("on")
-
         with (
             patch("scripts.diag.db_tamanos.connect", return_value=mock_conn),
             patch("pathlib.Path.mkdir"),
             patch("builtins.open", _mock_open()),
         ):
-            main()
+            mod.main()
 
         captured = capsys.readouterr()
         assert "Mode: read-only" in captured.out
 
     def test_mode_line_before_connect(self, capsys):
-        """'Mode: read-only' must be printed even if connect() raises."""
         sys.path.insert(0, str(ROOT_DIR))
-        from scripts.diag.db_tamanos import main
+        from importlib import reload
+        import scripts.diag.db_tamanos as mod
+        reload(mod)
 
         with pytest.raises(RuntimeError, match="no db"):
             with patch("scripts.diag.db_tamanos.connect",
                        side_effect=RuntimeError("no db")):
-                main()
+                mod.main()
 
         captured = capsys.readouterr()
         assert "Mode: read-only" in captured.out
 
     def test_set_readonly_called_on_connection(self, capsys):
-        """The script must execute SET default_transaction_read_only = on."""
         sys.path.insert(0, str(ROOT_DIR))
-        from scripts.diag.db_tamanos import main
+        from importlib import reload
+        import scripts.diag.db_tamanos as mod
+        reload(mod)
         from unittest.mock import mock_open as _mock_open
 
         executed_sqls: list[str] = []
@@ -259,10 +428,11 @@ class TestReadOnlyMode:
                 self._last = sql
             def fetchall(self):
                 sql = getattr(self, "_last", "")
-                if "default_transaction_read_only" in sql.upper():
+                if "default_transaction_read_only" in sql.lower():
                     return [{"default_transaction_read_only": "on"}]
                 if "pg_database_size" in sql:
-                    return [{"db_name": "test", "db_size_pretty": "100 MB", "db_size_bytes": 100}]
+                    return [{"db_name": "test", "db_size_pretty": "100 MB",
+                             "db_size_bytes": 100}]
                 return []
 
         mock_conn = MagicMock()
@@ -273,20 +443,76 @@ class TestReadOnlyMode:
             patch("pathlib.Path.mkdir"),
             patch("builtins.open", _mock_open()),
         ):
-            main()
+            mod.main()
 
         set_calls = [s for s in executed_sqls if "default_transaction_read_only" in s.lower()]
         assert set_calls, f"SET default_transaction_read_only not found in: {executed_sqls}"
         assert any("on" in s.lower() for s in set_calls)
 
     def test_exits_nonzero_if_readonly_not_enforced(self, capsys):
-        """main() must return 1 if the read-only setting is not confirmed."""
         sys.path.insert(0, str(ROOT_DIR))
-        from scripts.diag.db_tamanos import main
+        from importlib import reload
+        import scripts.diag.db_tamanos as mod
+        reload(mod)
 
         mock_conn = self._make_mock_conn(readonly_value="off")
-
         with patch("scripts.diag.db_tamanos.connect", return_value=mock_conn):
-            result = main()
+            result = mod.main()
 
         assert result == 1
+
+
+# ---------------------------------------------------------------------------
+# WAL and tmp reporting sections present in script
+# ---------------------------------------------------------------------------
+
+class TestWalAndTmpSections:
+    def test_wal_size_constant_exists(self):
+        source = SCRIPT_PATH.read_text(encoding="utf-8")
+        assert "_SQL_WAL_SIZE" in source
+
+    def test_tmp_size_constant_exists(self):
+        source = SCRIPT_PATH.read_text(encoding="utf-8")
+        assert "_SQL_TMP_SIZE" in source
+
+    def test_wal_section_prints_pg_wal(self, capsys):
+        sys.path.insert(0, str(ROOT_DIR))
+        from importlib import reload
+        import scripts.diag.db_tamanos as mod
+        reload(mod)
+        from unittest.mock import mock_open as _mock_open
+
+        last_sql: list[str] = []
+        mock_conn = MagicMock()
+
+        class _Cursor:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def execute(self, sql, params=None):
+                last_sql.clear()
+                last_sql.append(sql)
+            def fetchall(self):
+                sql = last_sql[0] if last_sql else ""
+                if "default_transaction_read_only" in sql.lower():
+                    return [{"default_transaction_read_only": "on"}]
+                if "pg_database_size" in sql:
+                    return [{"db_name": "test", "db_size_pretty": "100 MB",
+                             "db_size_bytes": 100}]
+                if "pg_ls_waldir" in sql:
+                    return [{"wal_size": "64 MB"}]
+                if "pg_ls_tmpdir" in sql:
+                    return [{"tmp_size": "0 bytes"}]
+                return []
+
+        mock_conn.cursor.return_value = _Cursor()
+
+        with (
+            patch("scripts.diag.db_tamanos.connect", return_value=mock_conn),
+            patch("pathlib.Path.mkdir"),
+            patch("builtins.open", _mock_open()),
+        ):
+            mod.main()
+
+        captured = capsys.readouterr()
+        assert "pg_wal" in captured.out
+        assert "pgsql_tmp" in captured.out
