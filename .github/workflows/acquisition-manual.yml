@@ -38,10 +38,11 @@ on:
         default: true
         type: boolean
 
-# Solo una corrida a la vez por dominio; una nueva cancela la anterior en cola.
+# Solo una corrida a la vez por dominio; una nueva espera a que termine la anterior
+# (cancel-in-progress: false) para no interrumpir una escritura activa en la BD.
 concurrency:
   group: acquisition-manual-${{ github.event.inputs.domain }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   acquisition:
@@ -50,7 +51,6 @@ jobs:
     env:
       PYTHONUNBUFFERED: "1"
       PLAYWRIGHT_HEADLESS: "true"
-      RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
       # Inputs pasados por env para evitar inyección de comandos en el shell
       ACQ_DOMAIN:     ${{ github.event.inputs.domain }}
       ACQ_SOURCES:    ${{ github.event.inputs.sources }}
@@ -76,6 +76,10 @@ jobs:
         run: python -m playwright install --with-deps chromium
 
       - name: Run acquisition
+        # RAILWAY_DATABASE_URL se expone SOLO en este paso y SOLO cuando dry_run=false.
+        # Un dry-run nunca recibe credenciales de producción.
+        env:
+          RAILWAY_DATABASE_URL: ${{ github.event.inputs.dry_run == 'false' && secrets.RAILWAY_DATABASE_URL || '' }}
         run: |
           # Construir flags booleanos a partir de las variables de entorno.
           # Las variables contienen "true" o "false" (string); no se interpolan
@@ -99,7 +103,18 @@ jobs:
             --domain "$ACQ_DOMAIN" \
             --source "$ACQ_SOURCES" \
             --limit  "$ACQ_LIMIT" \
-            $FLAGS
+            $FLAGS \
+            | tee /tmp/acq_output.txt
+
+          # Verificar que el modo de ejecución sea coherente con dry_run.
+          REPORTED_MODE=$(grep -m1 "^Mode" /tmp/acq_output.txt || true)
+          echo "Reported: $REPORTED_MODE"
+          if [ "$ACQ_DRY_RUN" = "false" ] && echo "$REPORTED_MODE" | grep -q "dry-run"; then
+            echo "ERROR: dry_run=false pero el script reportó modo dry-run." \
+                 "Posiblemente falló la conexión a la BD. Revisa los logs." >&2
+            exit 1
+          fi
+          echo "Mode check OK: $REPORTED_MODE"
 
       - name: Upload acquisition report
         if: always()
