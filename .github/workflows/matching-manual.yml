@@ -34,6 +34,11 @@ on:
         required: false
         default: false
         type: boolean
+      debug_domain:
+        description: "Clave de dominio para diagnóstico (ej: 'software', 'data_science'). Solo letras [a-z_]. Fuerza dry-run."
+        required: false
+        default: ""
+        type: string
 
 # Solo una corrida a la vez por programa; una nueva espera a que termine la anterior
 # (cancel-in-progress: false) para no interrumpir una escritura activa en la BD.
@@ -48,10 +53,11 @@ jobs:
     env:
       PYTHONUNBUFFERED: "1"
       # Inputs pasados por env para evitar inyección de comandos en el shell
-      SM_PROGRAM_ID:   ${{ github.event.inputs.program_id }}
-      SM_DRY_RUN:      ${{ github.event.inputs.dry_run }}
-      SM_SHOW_GAP:     ${{ github.event.inputs.show_gap }}
+      SM_PROGRAM_ID:    ${{ github.event.inputs.program_id }}
+      SM_DRY_RUN:       ${{ github.event.inputs.dry_run }}
+      SM_SHOW_GAP:      ${{ github.event.inputs.show_gap }}
       SM_REFRESH_VIEWS: ${{ github.event.inputs.refresh_views }}
+      SM_DEBUG_DOMAIN:  ${{ github.event.inputs.debug_domain }}
 
     steps:
       - name: Checkout
@@ -83,26 +89,40 @@ jobs:
             exit 1
           fi
 
-          # Construir flags booleanos a partir de las variables de entorno.
-          FLAGS=""
-          if [ "$SM_DRY_RUN"  = "true" ]; then FLAGS="$FLAGS --dry-run";  fi
-          if [ "$SM_SHOW_GAP" = "true" ]; then FLAGS="$FLAGS --show-gap"; fi
+          # Validar debug_domain: solo letras minúsculas y guiones bajos.
+          # El valor pasa siempre por variable de entorno; nunca se interpola en el shell.
+          if [ -n "$SM_DEBUG_DOMAIN" ] && ! [[ "$SM_DEBUG_DOMAIN" =~ ^[a-z_]+$ ]]; then
+            echo "ERROR: debug_domain solo acepta [a-z_] (recibido: '$SM_DEBUG_DOMAIN')" >&2
+            exit 1
+          fi
+
+          # debug_domain fuerza dry-run aunque dry_run=false (diagnóstico nunca escribe).
+          if [ -n "$SM_DEBUG_DOMAIN" ]; then
+            EFFECTIVE_DRY_RUN="true"
+          else
+            EFFECTIVE_DRY_RUN="$SM_DRY_RUN"
+          fi
+
+          # Construir la lista de argumentos como array para evitar word-splitting.
+          ARGS=(--program-id "$SM_PROGRAM_ID")
+          [ "$EFFECTIVE_DRY_RUN" = "true" ] && ARGS+=(--dry-run)
+          [ "$SM_SHOW_GAP"       = "true" ] && ARGS+=(--show-gap)
+          [ -n "$SM_DEBUG_DOMAIN" ]         && ARGS+=(--debug-domain "$SM_DEBUG_DOMAIN")
 
           echo "=== Matching config ==="
-          echo "  program_id : $SM_PROGRAM_ID"
-          echo "  flags      : $FLAGS"
+          echo "  program_id      : $SM_PROGRAM_ID"
+          echo "  effective_dry_run: $EFFECTIVE_DRY_RUN"
+          echo "  debug_domain    : ${SM_DEBUG_DOMAIN:-(none)}"
           echo "======================="
 
-          python scripts/run_semantic_matching.py \
-            --program-id "$SM_PROGRAM_ID" \
-            $FLAGS \
+          python scripts/run_semantic_matching.py "${ARGS[@]}" \
             | tee /tmp/matching_output.txt
 
-          # Verificar que el modo de ejecución sea coherente con dry_run.
+          # Verificar que el modo de ejecución sea coherente con effective_dry_run.
           # grep falla (exit ≠ 0) si no hay línea "^Mode" → error explícito via set -e.
           REPORTED_MODE=$(grep -m1 "^Mode" /tmp/matching_output.txt)
           echo "Reported: $REPORTED_MODE"
-          if [ "$SM_DRY_RUN" = "false" ]; then
+          if [ "$EFFECTIVE_DRY_RUN" = "false" ]; then
             if ! echo "$REPORTED_MODE" | grep -q "live"; then
               echo "ERROR: dry_run=false pero el script no reportó modo live" \
                    "(reportó: '$REPORTED_MODE'). Revisa los logs." >&2

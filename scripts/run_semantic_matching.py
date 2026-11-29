@@ -149,7 +149,7 @@ def _debug_domain(
     no_skills   = [j for j in domain_jobs if not j.skills]
     print(f"\n  Empleos en dominio '{domain}': {len(domain_jobs)} total")
     print(f"  → {len(no_skills)} con 0 skills extraídas (candidatos para derivación desde título)")
-    print(f"  Mostrando primeros 10:")
+    print(f"  Mostrando primeros 10 empleos:")
     print(f"{'='*72}\n")
 
     for j in domain_jobs[:10]:
@@ -166,6 +166,22 @@ def _debug_domain(
         print(f"  Comunes ({len(common)}): {', '.join(common[:10]) or '(ninguna)'}")
         print(f"  F1_skills={f1:.1f}  sem=requires-live-sbert  BM25=requires-live-sbert")
         print()
+
+    # Cobertura por competencia: para TODAS las skills del programa,
+    # cuántas vacantes del dominio la detectan tras extract_skills_from_text.
+    if prog.skills and domain_jobs:
+        total = len(domain_jobs)
+        print(f"\n{'─'*72}")
+        print(f"  COBERTURA POR COMPETENCIA — TODAS las skills del programa")
+        print(f"  (en {total} vacantes del dominio '{domain}' con skills extraídas por extract_skills_from_text)")
+        print(f"{'─'*72}")
+        print(f"  {'Competencia':<48} {'Vacantes':>8}  {'% dom':>7}")
+        print(f"  {'─'*48} {'─'*8}  {'─'*7}")
+        for sk in sorted(prog.skills):
+            count = sum(1 for j in domain_jobs if sk in (j.skills or set()))
+            pct = 100.0 * count / total if total else 0.0
+            print(f"  {sk[:48]:<48} {count:>8}  {pct:>6.1f}%")
+        print(f"{'─'*72}\n")
 
 
 # ---------------------------------------------------------------------------
