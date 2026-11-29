@@ -91,17 +91,103 @@ def test_negocios_internacionales_compatible_with_gestion() -> None:
     assert _domains_compatible("negocios_internacionales", "negocios_internacionales")
 
 
-def test_gestion_compatible_domains_unchanged() -> None:
-    assert _COMPATIBLE_DOMAINS["gestion"] == {"gestion"}, (
-        "_COMPATIBLE_DOMAINS['gestion'] must not be modified by the new domain"
+def test_gestion_accepts_negocios_internacionales_jobs() -> None:
+    # Vacantes reclasificadas de "gestion" a "negocios_internacionales" deben
+    # seguir llegando a programas de gestión.
+    assert _domains_compatible("gestion", "negocios_internacionales"), (
+        "gestion programs must receive negocios_internacionales jobs because "
+        "load_jobs reclassifies jobs at match time"
     )
 
 
-def test_gestion_does_not_accept_negocios_internacionales_jobs() -> None:
-    assert not _domains_compatible("gestion", "negocios_internacionales"), (
-        "gestion programs should not receive negocios_internacionales jobs "
-        "(asymmetric compatibility is intentional)"
+def test_project_management_accepts_negocios_internacionales_jobs() -> None:
+    assert _domains_compatible("project_management", "negocios_internacionales")
+
+
+# ---------------------------------------------------------------------------
+# (a) 5 vacantes realistas que antes eran "gestion", ahora "negocios_internacionales"
+#     → _domains_compatible sigue siendo True para los programas que antes las aceptaban
+# ---------------------------------------------------------------------------
+
+_JOB_TEXTS_RECLASSIFIED = [
+    "Analista de comercio exterior — gestión de importaciones y exportaciones para empresa colombiana",
+    "Agente de aduanas con experiencia en trámites aduaneros, aforos y declaraciones de importación",
+    "Coordinador de logística internacional y freight forwarding, cadena de suministro global",
+    "Ejecutivo de cuenta internacional para manejo de exportaciones y relaciones con clientes externos",
+    "Trader internacional en empresa de supply chain internacional y comercio exterior B2B",
+]
+
+
+@pytest.mark.parametrize("text", _JOB_TEXTS_RECLASSIFIED)
+def test_reclassified_job_domain(text: str) -> None:
+    assert _infer_domain(text) == "negocios_internacionales", (
+        f"Expected negocios_internacionales but got different domain for: {text[:60]}"
     )
+
+
+@pytest.mark.parametrize("text", _JOB_TEXTS_RECLASSIFIED)
+def test_gestion_program_still_accepts_reclassified_jobs(text: str) -> None:
+    job_domain = _infer_domain(text)
+    assert _domains_compatible("gestion", job_domain), (
+        f"gestion program must still accept job: {text[:60]}"
+    )
+
+
+@pytest.mark.parametrize("text", _JOB_TEXTS_RECLASSIFIED)
+def test_project_management_program_still_accepts_reclassified_jobs(text: str) -> None:
+    job_domain = _infer_domain(text)
+    assert _domains_compatible("project_management", job_domain), (
+        f"project_management program must still accept job: {text[:60]}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# (b) Snapshot de compatibilidad — solo diferencias introducidas por este PR
+# ---------------------------------------------------------------------------
+
+def test_compatibility_snapshot_additions_only() -> None:
+    """
+    Verifica que las ÚNICAS adiciones al snapshot de compatibilidad son:
+      - gestion ahora acepta negocios_internacionales
+      - project_management ahora acepta negocios_internacionales
+    No se elimina ninguna entrada existente.
+    """
+    baseline = {
+        "datos":    {"datos", "software"},
+        "software": {"software", "datos"},
+        "gestion":  {"gestion"},
+        "seguridad":{"seguridad", "redes"},
+        "redes":    {"redes", "seguridad"},
+        "criminologia": {"criminologia"},
+        "education":    {"education"},
+        "finanzas": {"finanzas"},
+        "project_management": {"project_management", "gestion"},
+        "marketing_commercial": {"marketing_commercial"},
+        "general":  {"general"},
+    }
+    current = {k: set(v) for k, v in _COMPATIBLE_DOMAINS.items()
+               if k != "negocios_internacionales"}
+
+    # Every baseline entry must be a SUBSET of current (nothing removed)
+    for domain, old_set in baseline.items():
+        cur_set = current.get(domain, set())
+        assert old_set <= cur_set, (
+            f"Compatibility entries removed for '{domain}': {old_set - cur_set}"
+        )
+
+    # Only allowed additions (negocios_internacionales) in changed domains
+    expected_additions = {
+        "gestion": {"negocios_internacionales"},
+        "project_management": {"negocios_internacionales"},
+    }
+    for domain, cur_set in current.items():
+        old_set = baseline.get(domain, set())
+        added = cur_set - old_set
+        if added:
+            allowed = expected_additions.get(domain, set())
+            assert added == allowed, (
+                f"Unexpected additions in '{domain}': {added - allowed}"
+            )
 
 
 # ---------------------------------------------------------------------------
