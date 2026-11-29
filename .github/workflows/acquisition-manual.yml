@@ -1,0 +1,138 @@
+name: Manual Labor Acquisition
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "Manual Labor Acquisition" → Run workflow.
+# dry_run por defecto en TRUE para que una corrida accidental no escriba nada.
+# Para rastreo de negocios_internacionales (programa 147):
+#   domain:      negocios_internacionales
+#   sources:     elempleo,magneto,computrabajo,indeed_co
+#   limit:       20
+#   all_queries: true
+#   dry_run:     false   ← cambiar a false solo cuando quieras escribir en BD
+
+on:
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: "Dominio a rastrear (ej: negocios_internacionales, data_analytics)"
+        required: true
+        type: string
+      sources:
+        description: "Fuentes separadas por coma"
+        required: false
+        default: "elempleo,magneto,computrabajo,indeed_co"
+        type: string
+      limit:
+        description: "Máx. vacantes por consulta"
+        required: false
+        default: "20"
+        type: string
+      all_queries:
+        description: "Usar todas las consultas del dominio (en vez de las primeras 3)"
+        required: false
+        default: true
+        type: boolean
+      dry_run:
+        description: "Dry-run: no escribe en BD (default TRUE para evitar escrituras accidentales)"
+        required: false
+        default: true
+        type: boolean
+
+# Solo una corrida a la vez por dominio; una nueva espera a que termine la anterior
+# (cancel-in-progress: false) para no interrumpir una escritura activa en la BD.
+concurrency:
+  group: acquisition-manual-${{ github.event.inputs.domain }}
+  cancel-in-progress: false
+
+jobs:
+  acquisition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PYTHONUNBUFFERED: "1"
+      PLAYWRIGHT_HEADLESS: "true"
+      # Inputs pasados por env para evitar inyección de comandos en el shell
+      ACQ_DOMAIN:     ${{ github.event.inputs.domain }}
+      ACQ_SOURCES:    ${{ github.event.inputs.sources }}
+      ACQ_LIMIT:      ${{ github.event.inputs.limit }}
+      ACQ_ALL_QUERIES: ${{ github.event.inputs.all_queries }}
+      ACQ_DRY_RUN:    ${{ github.event.inputs.dry_run }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install Playwright browsers
+        run: python -m playwright install --with-deps chromium
+
+      - name: Run acquisition
+        # RAILWAY_DATABASE_URL se expone SOLO en este paso y SOLO cuando dry_run=false.
+        # Un dry-run nunca recibe credenciales de producción.
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ github.event.inputs.dry_run == 'false' && secrets.RAILWAY_DATABASE_URL || '' }}
+        run: |
+          set -euo pipefail
+
+          # Construir flags booleanos a partir de las variables de entorno.
+          # Las variables contienen "true" o "false" (string); no se interpolan
+          # argumentos del usuario directamente en el comando.
+          FLAGS=""
+          if [ "$ACQ_ALL_QUERIES" = "true" ]; then
+            FLAGS="$FLAGS --all-queries"
+          fi
+          if [ "$ACQ_DRY_RUN" = "true" ]; then
+            FLAGS="$FLAGS --dry-run"
+          fi
+
+          echo "=== Acquisition config ==="
+          echo "  domain  : $ACQ_DOMAIN"
+          echo "  sources : $ACQ_SOURCES"
+          echo "  limit   : $ACQ_LIMIT"
+          echo "  flags   : $FLAGS"
+          echo "=========================="
+
+          python scripts/run_acquisition.py \
+            --domain "$ACQ_DOMAIN" \
+            --source "$ACQ_SOURCES" \
+            --limit  "$ACQ_LIMIT" \
+            $FLAGS \
+            | tee /tmp/acq_output.txt
+
+          # Verificar que el modo de ejecución sea coherente con dry_run.
+          # grep falla (exit ≠ 0) si no hay línea "^Mode" → error explícito via set -e.
+          REPORTED_MODE=$(grep -m1 "^Mode" /tmp/acq_output.txt)
+          echo "Reported: $REPORTED_MODE"
+          if [ "$ACQ_DRY_RUN" = "false" ]; then
+            if ! echo "$REPORTED_MODE" | grep -q "live"; then
+              echo "ERROR: dry_run=false pero el script no reportó modo live" \
+                   "(reportó: '$REPORTED_MODE'). Posiblemente falló la conexión a la BD." >&2
+              exit 1
+            fi
+          else
+            if echo "$REPORTED_MODE" | grep -q "live"; then
+              echo "ERROR: dry_run=true pero el script reportó modo live." \
+                   "Revisión de seguridad fallida." >&2
+              exit 1
+            fi
+          fi
+          echo "Mode check OK: $REPORTED_MODE"
+
+      - name: Upload acquisition report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acquisition-report-${{ github.event.inputs.domain }}-${{ github.run_id }}
+          path: outputs/acquisition_run_report.md
+          retention-days: 7
+          if-no-files-found: warn
