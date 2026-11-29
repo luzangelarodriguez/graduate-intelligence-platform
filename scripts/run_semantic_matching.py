@@ -216,6 +216,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         stream=sys.stderr,
     )
 
+    print(f"Mode: {'dry-run' if args.dry_run else 'live'}", flush=True)
+
     # Load data
     logger.info("Conectando a la base de datos...")
     conn = connect()

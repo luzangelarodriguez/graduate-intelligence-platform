@@ -1,0 +1,138 @@
+name: Manual Semantic Matching
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "Manual Semantic Matching" → Run workflow.
+# dry_run por defecto en TRUE para que una corrida accidental no escriba nada.
+#
+# NOTA SOBRE CREDENCIALES EN DRY-RUN:
+# A diferencia de acquisition-manual.yml, este workflow SIEMPRE inyecta
+# RAILWAY_DATABASE_URL porque run_semantic_matching.py llama a connect()
+# incondicionalmente (necesita leer programas y vacantes de la BD incluso en
+# dry-run). La garantía de no-escritura la da el flag --dry-run en el script,
+# que bloquea save_matches() y persist_embeddings() (línea 253 del script).
+# En dry-run el script: lee BD → calcula matches → imprime resultados → NO escribe.
+
+on:
+  workflow_dispatch:
+    inputs:
+      program_id:
+        description: "especializacion_id del programa (número entero)"
+        required: true
+        type: string
+      dry_run:
+        description: "Dry-run: lee BD pero no escribe matches (default TRUE)"
+        required: false
+        default: true
+        type: boolean
+      show_gap:
+        description: "Mostrar gap de skills del mejor match"
+        required: false
+        default: true
+        type: boolean
+      refresh_views:
+        description: "Ejecutar run_observatory_refresh.sh tras el matching (solo si dry_run=false)"
+        required: false
+        default: false
+        type: boolean
+
+# Solo una corrida a la vez por programa; una nueva espera a que termine la anterior
+# (cancel-in-progress: false) para no interrumpir una escritura activa en la BD.
+concurrency:
+  group: matching-manual-${{ github.event.inputs.program_id }}
+  cancel-in-progress: false
+
+jobs:
+  matching:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PYTHONUNBUFFERED: "1"
+      # Inputs pasados por env para evitar inyección de comandos en el shell
+      SM_PROGRAM_ID:   ${{ github.event.inputs.program_id }}
+      SM_DRY_RUN:      ${{ github.event.inputs.dry_run }}
+      SM_SHOW_GAP:     ${{ github.event.inputs.show_gap }}
+      SM_REFRESH_VIEWS: ${{ github.event.inputs.refresh_views }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run semantic matching
+        # RAILWAY_DATABASE_URL se inyecta SIEMPRE porque el script necesita leer
+        # la BD (programas y vacantes) incluso en dry-run. Ver nota en la cabecera.
+        # La protección contra escrituras accidentales la da --dry-run en el script.
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+
+          # Validar que program_id sea un entero positivo antes de ejecutar.
+          if ! [[ "$SM_PROGRAM_ID" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: program_id debe ser un número entero positivo (recibido: '$SM_PROGRAM_ID')" >&2
+            exit 1
+          fi
+
+          # Construir flags booleanos a partir de las variables de entorno.
+          FLAGS=""
+          if [ "$SM_DRY_RUN"  = "true" ]; then FLAGS="$FLAGS --dry-run";  fi
+          if [ "$SM_SHOW_GAP" = "true" ]; then FLAGS="$FLAGS --show-gap"; fi
+
+          echo "=== Matching config ==="
+          echo "  program_id : $SM_PROGRAM_ID"
+          echo "  flags      : $FLAGS"
+          echo "======================="
+
+          python scripts/run_semantic_matching.py \
+            --program-id "$SM_PROGRAM_ID" \
+            $FLAGS \
+            | tee /tmp/matching_output.txt
+
+          # Verificar que el modo de ejecución sea coherente con dry_run.
+          # grep falla (exit ≠ 0) si no hay línea "^Mode" → error explícito via set -e.
+          REPORTED_MODE=$(grep -m1 "^Mode" /tmp/matching_output.txt)
+          echo "Reported: $REPORTED_MODE"
+          if [ "$SM_DRY_RUN" = "false" ]; then
+            if ! echo "$REPORTED_MODE" | grep -q "live"; then
+              echo "ERROR: dry_run=false pero el script no reportó modo live" \
+                   "(reportó: '$REPORTED_MODE'). Revisa los logs." >&2
+              exit 1
+            fi
+          else
+            if echo "$REPORTED_MODE" | grep -q "live"; then
+              echo "ERROR: dry_run=true pero el script reportó modo live." \
+                   "Revisión de seguridad fallida." >&2
+              exit 1
+            fi
+          fi
+          echo "Mode check OK: $REPORTED_MODE"
+
+      - name: Refresh observatory views
+        # Solo se ejecuta si refresh_views=true Y dry_run=false.
+        # Un dry-run nunca actualiza las vistas de producción.
+        if: ${{ github.event.inputs.refresh_views == 'true' && github.event.inputs.dry_run == 'false' }}
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          bash scripts/run_observatory_refresh.sh
+
+      - name: Upload matching report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: matching-report-${{ github.event.inputs.program_id }}-${{ github.run_id }}
+          path: outputs/academic_relevance_report.md
+          retention-days: 7
+          if-no-files-found: warn
