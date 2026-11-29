@@ -47,6 +47,7 @@ class TestMatchingWorkflowStructure:
         assert "dry_run" in inputs
         assert "show_gap" in inputs
         assert "refresh_views" in inputs
+        assert "debug_domain" in inputs
 
     def test_program_id_is_required(self):
         inputs = self.trigger["workflow_dispatch"]["inputs"]
@@ -132,6 +133,63 @@ class TestMatchingWorkflowStructure:
         cond = refresh_step.get("if", "")
         assert "refresh_views" in cond
         assert "dry_run" in cond
+
+    # -- debug_domain tests ---------------------------------------------------
+
+    def test_debug_domain_input_exists(self):
+        inputs = self.trigger["workflow_dispatch"]["inputs"]
+        assert "debug_domain" in inputs
+
+    def test_debug_domain_is_not_required(self):
+        inputs = self.trigger["workflow_dispatch"]["inputs"]
+        assert inputs["debug_domain"].get("required") is not True
+
+    def test_debug_domain_default_is_empty_string(self):
+        inputs = self.trigger["workflow_dispatch"]["inputs"]
+        assert inputs["debug_domain"].get("default", "") == ""
+
+    def test_debug_domain_env_var_injected_in_step(self):
+        """SM_DEBUG_DOMAIN must be set in the job-level env from the input."""
+        job_env = self.job.get("env", {})
+        assert "SM_DEBUG_DOMAIN" in job_env, (
+            "SM_DEBUG_DOMAIN must be in job env so the step can read it safely "
+            "(never interpolated directly into shell commands)"
+        )
+
+    def test_debug_domain_regex_validation_in_step(self):
+        step = next(
+            s for s in self.job["steps"] if s.get("name") == "Run semantic matching"
+        )
+        run = step["run"]
+        assert "SM_DEBUG_DOMAIN" in run, "SM_DEBUG_DOMAIN must be used in the step"
+        assert "[a-z_]" in run, "debug_domain must be validated with [a-z_] regex"
+
+    def test_debug_domain_forces_dry_run(self):
+        """When debug_domain is set, the step must override dry_run to true."""
+        step = next(
+            s for s in self.job["steps"] if s.get("name") == "Run semantic matching"
+        )
+        run = step["run"]
+        # The script must have logic that forces effective dry-run when debug_domain is set
+        assert "EFFECTIVE_DRY_RUN" in run or (
+            "SM_DEBUG_DOMAIN" in run and "dry-run" in run
+        ), (
+            "When debug_domain is set, the step must force dry-run regardless of dry_run input"
+        )
+
+    def test_debug_domain_passed_via_env_not_interpolated(self):
+        """--debug-domain value must come from an env var, never be shell-interpolated."""
+        step = next(
+            s for s in self.job["steps"] if s.get("name") == "Run semantic matching"
+        )
+        run = step["run"]
+        # The env var SM_DEBUG_DOMAIN must be referenced in the args, not the raw input
+        assert "--debug-domain" in run
+        # Must reference the env var, not interpolate the GitHub expression directly
+        assert "${{ github.event.inputs.debug_domain }}" not in run, (
+            "--debug-domain value must be passed via env var $SM_DEBUG_DOMAIN, "
+            "not via direct GitHub expression interpolation"
+        )
 
 
 # ---------------------------------------------------------------------------
