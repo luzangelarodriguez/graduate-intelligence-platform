@@ -276,6 +276,11 @@ _DOMAIN_BUCKETS: Dict[str, List[str]] = {
                    "aprendizaje", "inclusion educativa", "dificultades de aprendizaje",
                    "necesidades educativas", "terapeuta", "docente", "ensenanza",
                    "psicologia educativa", "psicologia forense"],
+    "negocios_internacionales": [
+        "comercio exterior", "comercio internacional", "negocios internacionales",
+        "aduana", "aduanas", "importaciones", "exportaciones",
+        "logistica internacional", "freight", "supply chain internacional",
+    ],
     "gestion": ["gestion", "gerencia", "administracion", "pmo", "proyecto", "liderazgo",
                  "estrategia", "negocios"],
     "seguridad": ["seguridad", "ciberseguridad", "cybersecurity", "forense", "pentest",
@@ -369,13 +374,14 @@ _COMPATIBLE_DOMAINS: Dict[str, set] = {
     # skill-evidence bypass in match_jobs_to_programs — not via this table.
     "datos":    {"datos", "software"},
     "software": {"software", "datos"},
-    "gestion":  {"gestion"},
+    "gestion":  {"gestion", "negocios_internacionales"},
     "seguridad":{"seguridad", "redes"},
     "redes":    {"redes", "seguridad"},
     "criminologia": {"criminologia"},
     "education":    {"education"},
     "finanzas": {"finanzas"},
-    "project_management": {"project_management", "gestion"},
+    "project_management": {"project_management", "gestion", "negocios_internacionales"},
+    "negocios_internacionales": {"negocios_internacionales", "gestion"},
     # "general" removed from marketing_commercial: unclassified jobs (B2B, BI,
     # docentes) must have real marketing keyword evidence to reach this program,
     # handled by the GENERAL_SKILL_BYPASS with _MKT_REQUIRED_SKILLS guard below.

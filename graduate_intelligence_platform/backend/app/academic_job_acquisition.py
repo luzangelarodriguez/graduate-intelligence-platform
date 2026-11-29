@@ -89,6 +89,21 @@ DOMAIN_SPANISH_QUERIES: dict[str, list[str]] = {
         "ingeniero mlops", "analista inteligencia artificial",
         "desarrollador nlp", "ingeniero modelos ia",
     ],
+    "negocios_internacionales": [
+        "analista de comercio exterior",
+        "profesional de comercio exterior",
+        "auxiliar de comercio exterior",
+        "analista de operaciones de comercio exterior",
+        "agente de aduanas",
+        "analista de importaciones y exportaciones",
+        "coordinador de logistica internacional",
+        "freight forwarder",
+        "trader internacional",
+        "ejecutivo de cuenta internacional",
+        "analista de negocios internacionales",
+        "business development internacional",
+        "analista de supply chain",
+    ],
 }
 
 ROLE_SIGNATURES: list[tuple[set[str], list[str]]] = [
