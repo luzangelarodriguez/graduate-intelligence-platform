@@ -78,9 +78,12 @@ jobs:
       - name: Run acquisition
         # RAILWAY_DATABASE_URL se expone SOLO en este paso y SOLO cuando dry_run=false.
         # Un dry-run nunca recibe credenciales de producción.
+        shell: bash
         env:
           RAILWAY_DATABASE_URL: ${{ github.event.inputs.dry_run == 'false' && secrets.RAILWAY_DATABASE_URL || '' }}
         run: |
+          set -euo pipefail
+
           # Construir flags booleanos a partir de las variables de entorno.
           # Las variables contienen "true" o "false" (string); no se interpolan
           # argumentos del usuario directamente en el comando.
@@ -107,12 +110,21 @@ jobs:
             | tee /tmp/acq_output.txt
 
           # Verificar que el modo de ejecución sea coherente con dry_run.
-          REPORTED_MODE=$(grep -m1 "^Mode" /tmp/acq_output.txt || true)
+          # grep falla (exit ≠ 0) si no hay línea "^Mode" → error explícito via set -e.
+          REPORTED_MODE=$(grep -m1 "^Mode" /tmp/acq_output.txt)
           echo "Reported: $REPORTED_MODE"
-          if [ "$ACQ_DRY_RUN" = "false" ] && echo "$REPORTED_MODE" | grep -q "dry-run"; then
-            echo "ERROR: dry_run=false pero el script reportó modo dry-run." \
-                 "Posiblemente falló la conexión a la BD. Revisa los logs." >&2
-            exit 1
+          if [ "$ACQ_DRY_RUN" = "false" ]; then
+            if ! echo "$REPORTED_MODE" | grep -q "live"; then
+              echo "ERROR: dry_run=false pero el script no reportó modo live" \
+                   "(reportó: '$REPORTED_MODE'). Posiblemente falló la conexión a la BD." >&2
+              exit 1
+            fi
+          else
+            if echo "$REPORTED_MODE" | grep -q "live"; then
+              echo "ERROR: dry_run=true pero el script reportó modo live." \
+                   "Revisión de seguridad fallida." >&2
+              exit 1
+            fi
           fi
           echo "Mode check OK: $REPORTED_MODE"
 
