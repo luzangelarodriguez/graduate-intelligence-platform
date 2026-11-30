@@ -16,10 +16,10 @@
 -- * All patterns use ON CONFLICT (patron)  DO NOTHING → idempotent.
 -- * Patterns are compound (keyword + domain qualifier) to avoid collisions
 --   with existing generic patterns from migrations 032 and 034.
--- * %rector% at 0.800 is intentionally broad to cover the gender-neutral
---   title form "Rector@" common in Colombian job postings.
--- * Titles in the DB may omit accent marks; patterns use accent-free keywords
---   where needed (e.g. "transicion" instead of "transición").
+-- * rector% / % rector% at 0.800 cover the gender-neutral form "Rector@"
+--   common in Colombian job postings, without matching "director".
+-- * Titles in the DB may carry or omit accent marks; patterns use _ (single-char
+--   wildcard) at accented-vowel positions (e.g. transici_n matches 'transición' and 'transicion').
 
 -- ── 1. Profiles ─────────────────────────────────────────────────────────────
 
@@ -72,6 +72,7 @@ ON CONFLICT (nombre) DO NOTHING;
 -- ── 2. Mapping patterns ──────────────────────────────────────────────────────
 -- Each INSERT resolves perfil_id via subquery so order does not matter.
 -- Patterns are intentionally compound to minimise false positives.
+-- _ in a pattern is a single-char wildcard (PostgreSQL ILIKE semantics).
 
 -- ── Docente de Preescolar ────────────────────────────────────────────────────
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
@@ -85,7 +86,7 @@ FROM public.occupational_profiles WHERE nombre = 'Docente de Preescolar'
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%docente%jardin%', 0.890
+SELECT id, '%docente%jard_n%', 0.890
 FROM public.occupational_profiles WHERE nombre = 'Docente de Preescolar'
 ON CONFLICT (patron) DO NOTHING;
 
@@ -98,17 +99,17 @@ ON CONFLICT (patron) DO NOTHING;
 -- confianza > %docente%preescolar% (0.930) so "Docente de Transición" wins over
 -- "Docente de Preescolar" when both keywords appear in the title.
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%docente%grado transicion%', 0.960
+SELECT id, '%docente%grado transici_n%', 0.960
 FROM public.occupational_profiles WHERE nombre = 'Docente de Transición'
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%docente%transicion%', 0.950
+SELECT id, '%docente%transici_n%', 0.950
 FROM public.occupational_profiles WHERE nombre = 'Docente de Transición'
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%profesor%transicion%', 0.930
+SELECT id, '%profesor%transici_n%', 0.930
 FROM public.occupational_profiles WHERE nombre = 'Docente de Transición'
 ON CONFLICT (patron) DO NOTHING;
 
@@ -119,7 +120,7 @@ FROM public.occupational_profiles WHERE nombre = 'Pedagogo de Primera Infancia'
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%pedagogo%jardin%', 0.900
+SELECT id, '%pedagogo%jard_n%', 0.900
 FROM public.occupational_profiles WHERE nombre = 'Pedagogo de Primera Infancia'
 ON CONFLICT (patron) DO NOTHING;
 
@@ -130,19 +131,20 @@ ON CONFLICT (patron) DO NOTHING;
 
 -- ── Docente Bilingüe de Preescolar ──────────────────────────────────────────
 -- confianza > %docente%preescolar% (0.930) so the bilingual profile wins.
+-- biling_e matches both "bilingüe" (ü→_) and "bilingue" (u→_).
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%docente%bilingu%preescolar%', 0.960
+SELECT id, '%docente%biling_e%preescolar%', 0.960
 FROM public.occupational_profiles WHERE nombre = 'Docente Bilingüe de Preescolar'
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%bilingu%preescolar%', 0.930
+SELECT id, '%biling_e%preescolar%', 0.930
 FROM public.occupational_profiles WHERE nombre = 'Docente Bilingüe de Preescolar'
 ON CONFLICT (patron) DO NOTHING;
 
 -- ── Auxiliar Pedagógico ──────────────────────────────────────────────────────
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%auxiliar%pedagogic%', 0.930
+SELECT id, '%auxiliar%pedag_gic%', 0.930
 FROM public.occupational_profiles WHERE nombre = 'Auxiliar Pedagógico'
 ON CONFLICT (patron) DO NOTHING;
 
@@ -153,25 +155,25 @@ FROM public.occupational_profiles WHERE nombre = 'Auxiliar de Aula'
 ON CONFLICT (patron) DO NOTHING;
 
 -- ── Docente o Mentor de Inclusión ───────────────────────────────────────────
--- %auxiliar%pedagogic%inclusion% (0.940) beats %auxiliar%pedagogic% (0.930) so
+-- %auxiliar%pedag_gic%inclusi_n% (0.940) beats %auxiliar%pedag_gic% (0.930) so
 -- "Auxiliar Pedagógico para la Inclusión" resolves here.
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%auxiliar%pedagogic%inclusion%', 0.940
+SELECT id, '%auxiliar%pedag_gic%inclusi_n%', 0.940
 FROM public.occupational_profiles WHERE nombre = 'Docente o Mentor de Inclusión'
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%mentor%inclusion%', 0.930
+SELECT id, '%mentor%inclusi_n%', 0.930
 FROM public.occupational_profiles WHERE nombre = 'Docente o Mentor de Inclusión'
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%docente%inclusion%', 0.920
+SELECT id, '%docente%inclusi_n%', 0.920
 FROM public.occupational_profiles WHERE nombre = 'Docente o Mentor de Inclusión'
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%inclusion%diversidad%escolar%', 0.880
+SELECT id, '%inclusi_n%diversidad%escolar%', 0.880
 FROM public.occupational_profiles WHERE nombre = 'Docente o Mentor de Inclusión'
 ON CONFLICT (patron) DO NOTHING;
 
@@ -182,7 +184,7 @@ FROM public.occupational_profiles WHERE nombre = 'Coordinador de Preescolar'
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%coordinador%jardin%', 0.930
+SELECT id, '%coordinador%jard_n%', 0.930
 FROM public.occupational_profiles WHERE nombre = 'Coordinador de Preescolar'
 ON CONFLICT (patron) DO NOTHING;
 
@@ -195,18 +197,18 @@ ON CONFLICT (patron) DO NOTHING;
 
 -- ── Coordinador Académico ────────────────────────────────────────────────────
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%coordinador%academico%', 0.930
+SELECT id, '%coordinador%acad_mico%', 0.930
 FROM public.occupational_profiles WHERE nombre = 'Coordinador Académico'
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%gestor%pedagogic%', 0.820
+SELECT id, '%gestor%pedag_gic%', 0.820
 FROM public.occupational_profiles WHERE nombre = 'Coordinador Académico'
 ON CONFLICT (patron) DO NOTHING;
 
 -- ── Director o Rector de Jardín o Colegio ───────────────────────────────────
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%rector%jardin%', 0.950
+SELECT id, '%rector%jard_n%', 0.950
 FROM public.occupational_profiles WHERE nombre = 'Director o Rector de Jardín o Colegio'
 ON CONFLICT (patron) DO NOTHING;
 
@@ -221,7 +223,7 @@ FROM public.occupational_profiles WHERE nombre = 'Director o Rector de Jardín o
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%director%jardin%', 0.930
+SELECT id, '%director%jard_n%', 0.930
 FROM public.occupational_profiles WHERE nombre = 'Director o Rector de Jardín o Colegio'
 ON CONFLICT (patron) DO NOTHING;
 
@@ -244,7 +246,7 @@ ON CONFLICT (patron) DO NOTHING;
 
 -- ── Psicólogo/Orientador Escolar ─────────────────────────────────────────────
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%psicologo%orientador%', 0.950
+SELECT id, '%psic_logo%orientador%', 0.950
 FROM public.occupational_profiles WHERE nombre = 'Psicólogo/Orientador Escolar'
 ON CONFLICT (patron) DO NOTHING;
 
@@ -254,7 +256,7 @@ FROM public.occupational_profiles WHERE nombre = 'Psicólogo/Orientador Escolar'
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%psicologo%escolar%', 0.920
+SELECT id, '%psic_logo%escolar%', 0.920
 FROM public.occupational_profiles WHERE nombre = 'Psicólogo/Orientador Escolar'
 ON CONFLICT (patron) DO NOTHING;
 

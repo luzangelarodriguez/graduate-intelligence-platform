@@ -36,11 +36,24 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 # ---------------------------------------------------------------------------
 
 def _ilike(text: str, pattern: str) -> bool:
-    parts = pattern.split("%")
-    regex = ".*".join(
-        re.escape(p).replace(r"\_", ".") for p in parts
-    )
-    return bool(re.fullmatch(regex, text, re.IGNORECASE))
+    """Simulate PostgreSQL ILIKE: % matches any sequence, _ matches one character."""
+    result = []
+    i = 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == '\\' and i + 1 < len(pattern):
+            result.append(re.escape(pattern[i + 1]))
+            i += 2
+        elif c == '%':
+            result.append('.*')
+            i += 1
+        elif c == '_':
+            result.append('.')
+            i += 1
+        else:
+            result.append(re.escape(c))
+            i += 1
+    return bool(re.fullmatch(''.join(result), text, re.IGNORECASE))
 
 
 # ---------------------------------------------------------------------------
@@ -131,48 +144,48 @@ CATALOG_035: list[Pattern] = [
     # Docente de Preescolar
     Pattern("Docente de Preescolar",                    "%docente%preescolar%",             0.930),
     Pattern("Docente de Preescolar",                    "%docente%primera infancia%",       0.900),
-    Pattern("Docente de Preescolar",                    "%docente%jardin%",                 0.890),
+    Pattern("Docente de Preescolar",                    "%docente%jard_n%",                 0.890),
     Pattern("Docente de Preescolar",                    "%maestro%preescolar%",             0.890),
     # Docente de Transición — 0.950/0.960 beats %docente%preescolar% 0.930
-    Pattern("Docente de Transición",                    "%docente%grado transicion%",       0.960),
-    Pattern("Docente de Transición",                    "%docente%transicion%",             0.950),
-    Pattern("Docente de Transición",                    "%profesor%transicion%",            0.930),
+    Pattern("Docente de Transición",                    "%docente%grado transici_n%",       0.960),
+    Pattern("Docente de Transición",                    "%docente%transici_n%",             0.950),
+    Pattern("Docente de Transición",                    "%profesor%transici_n%",            0.930),
     # Pedagogo de Primera Infancia
     Pattern("Pedagogo de Primera Infancia",             "%pedagogo%primera infancia%",      0.950),
-    Pattern("Pedagogo de Primera Infancia",             "%pedagogo%jardin%",                0.900),
+    Pattern("Pedagogo de Primera Infancia",             "%pedagogo%jard_n%",                0.900),
     Pattern("Pedagogo de Primera Infancia",             "%pedagogo%preescolar%",            0.890),
     # Docente Bilingüe de Preescolar — 0.960 beats %docente%preescolar% 0.930
-    Pattern("Docente Bilingüe de Preescolar",           "%docente%bilingu%preescolar%",     0.960),
-    Pattern("Docente Bilingüe de Preescolar",           "%bilingu%preescolar%",             0.930),
+    Pattern("Docente Bilingüe de Preescolar",           "%docente%biling_e%preescolar%",    0.960),
+    Pattern("Docente Bilingüe de Preescolar",           "%biling_e%preescolar%",            0.930),
     # Auxiliar Pedagógico
-    Pattern("Auxiliar Pedagógico",                      "%auxiliar%pedagogic%",             0.930),
+    Pattern("Auxiliar Pedagógico",                      "%auxiliar%pedag_gic%",             0.930),
     # Auxiliar de Aula
     Pattern("Auxiliar de Aula",                         "%auxiliar%aula%",                  0.950),
-    # Docente o Mentor de Inclusión — %auxiliar%pedagogic%inclusion% 0.940 beats %auxiliar%pedagogic% 0.930
-    Pattern("Docente o Mentor de Inclusión",            "%auxiliar%pedagogic%inclusion%",   0.940),
-    Pattern("Docente o Mentor de Inclusión",            "%mentor%inclusion%",               0.930),
-    Pattern("Docente o Mentor de Inclusión",            "%docente%inclusion%",              0.920),
-    Pattern("Docente o Mentor de Inclusión",            "%inclusion%diversidad%escolar%",   0.880),
+    # Docente o Mentor de Inclusión — %auxiliar%pedag_gic%inclusi_n% 0.940 beats %auxiliar%pedag_gic% 0.930
+    Pattern("Docente o Mentor de Inclusión",            "%auxiliar%pedag_gic%inclusi_n%",   0.940),
+    Pattern("Docente o Mentor de Inclusión",            "%mentor%inclusi_n%",               0.930),
+    Pattern("Docente o Mentor de Inclusión",            "%docente%inclusi_n%",              0.920),
+    Pattern("Docente o Mentor de Inclusión",            "%inclusi_n%diversidad%escolar%",   0.880),
     # Coordinador de Preescolar
     Pattern("Coordinador de Preescolar",                "%coordinador%preescolar%",         0.950),
-    Pattern("Coordinador de Preescolar",                "%coordinador%jardin%",             0.930),
+    Pattern("Coordinador de Preescolar",                "%coordinador%jard_n%",             0.930),
     # Coordinador de Convivencia Escolar — 0.960 beats %coordinador%preescolar% 0.950
     Pattern("Coordinador de Convivencia Escolar",       "%coordinador%convivencia%",        0.960),
     # Coordinador Académico
-    Pattern("Coordinador Académico",                    "%coordinador%academico%",          0.930),
-    Pattern("Coordinador Académico",                    "%gestor%pedagogic%",               0.820),
+    Pattern("Coordinador Académico",                    "%coordinador%acad_mico%",          0.930),
+    Pattern("Coordinador Académico",                    "%gestor%pedag_gic%",               0.820),
     # Director o Rector de Jardín o Colegio
-    Pattern("Director o Rector de Jardín o Colegio",   "%rector%jardin%",                  0.950),
+    Pattern("Director o Rector de Jardín o Colegio",   "%rector%jard_n%",                  0.950),
     Pattern("Director o Rector de Jardín o Colegio",   "%rector%preescolar%",              0.940),
     Pattern("Director o Rector de Jardín o Colegio",   "%rector%colegio%",                 0.940),
-    Pattern("Director o Rector de Jardín o Colegio",   "%director%jardin%",                0.930),
+    Pattern("Director o Rector de Jardín o Colegio",   "%director%jard_n%",                0.930),
     Pattern("Director o Rector de Jardín o Colegio",   "%director%colegio%",               0.920),
     Pattern("Director o Rector de Jardín o Colegio",   "rector%",                          0.800),
     Pattern("Director o Rector de Jardín o Colegio",   "% rector%",                        0.800),
     # Psicólogo/Orientador Escolar
-    Pattern("Psicólogo/Orientador Escolar",             "%psicologo%orientador%",           0.950),
+    Pattern("Psicólogo/Orientador Escolar",             "%psic_logo%orientador%",           0.950),
     Pattern("Psicólogo/Orientador Escolar",             "%orientador%escolar%",             0.930),
-    Pattern("Psicólogo/Orientador Escolar",             "%psicologo%escolar%",              0.920),
+    Pattern("Psicólogo/Orientador Escolar",             "%psic_logo%escolar%",              0.920),
     Pattern("Psicólogo/Orientador Escolar",             "%orientador%educativ%",            0.900),
 ]
 
@@ -272,6 +285,49 @@ class TestNuevosPerfiles035:
         result = _best_match("Rector", CATALOG_ALL)
         assert result == "Director o Rector de Jardín o Colegio"
 
+    # ── Positive: accented titles match via _ wildcard ───────────────────────
+
+    def test_docente_transicion_bilingu_acentuado(self):
+        # "Transición" (ó→_) matches %docente%transici_n% (0.950)
+        result = _best_match("Docente de Transición Bilingüe", CATALOG_ALL)
+        assert result == "Docente de Transición"
+
+    def test_pedagogo_jardin_acentuado(self):
+        # "jardín" (í→_) matches %pedagogo%jard_n% (0.900)
+        result = _best_match("Pedagogo de jardín Girardot", CATALOG_ALL)
+        assert result == "Pedagogo de Primera Infancia"
+
+    def test_docente_bilingu_acentuado(self):
+        # "Bilingüe" (ü→_) matches %docente%biling_e%preescolar% (0.960)
+        result = _best_match("Docente Bilingüe Preescolar", CATALOG_ALL)
+        assert result == "Docente Bilingüe de Preescolar"
+
+    def test_auxiliar_pedagogico_inclusion_acentuado(self):
+        # "Pedagógico" (ó→_), "Inclusión" (ó→_) → %auxiliar%pedag_gic%inclusi_n% (0.940)
+        result = _best_match("Auxiliar Pedagógico para la Inclusión", CATALOG_ALL)
+        assert result == "Docente o Mentor de Inclusión"
+
+    def test_coordinador_academico_acentuado(self):
+        # "Académico" (é→_) matches %coordinador%acad_mico% (0.930)
+        result = _best_match("Coordinador Académico", CATALOG_ALL)
+        assert result == "Coordinador Académico"
+
+    def test_psicologo_orientador_acentuado(self):
+        # "psicólogo" (ó→_) matches %psic_logo%orientador% (0.950)
+        result = _best_match("psicólogo orientador educativo", CATALOG_ALL)
+        assert result == "Psicólogo/Orientador Escolar"
+
+    def test_coordinadora_preescolar_bilingu_acentuado(self):
+        # %coordinador%preescolar% (0.950) beats %biling_e%preescolar% (0.930);
+        # note: "bilingüe" appears after "preescolar" so %biling_e%preescolar% doesn't match anyway
+        result = _best_match("Coordinadora de Preescolar Bilingüe", CATALOG_ALL)
+        assert result == "Coordinador de Preescolar"
+
+    def test_mentor_inclusion_acentuado(self):
+        # "inclusión" (ó→_) matches %mentor%inclusi_n% (0.930)
+        result = _best_match("Mentor de inclusión y diversidad escolar", CATALOG_ALL)
+        assert result == "Docente o Mentor de Inclusión"
+
     # ── Negative: must NOT match any 035 pattern ─────────────────────────────
 
     def test_director_de_ventas_no_match(self):
@@ -293,8 +349,8 @@ class TestNuevosPerfiles035:
         assert result is None, f"False positive: {result!r}"
 
     def test_analista_inclusion_diversidad_no_match(self):
-        # %inclusion%diversidad%escolar% now requires "escolar" too
-        result = _best_match("Analista de Inclusion y Diversidad", CATALOG_035)
+        # %inclusi_n%diversidad%escolar% requires "escolar" — still None without it
+        result = _best_match("Analista de Inclusión y Diversidad", CATALOG_035)
         assert result is None, f"False positive: {result!r}"
 
 
