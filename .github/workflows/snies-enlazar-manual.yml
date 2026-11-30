@@ -1,0 +1,103 @@
+name: SNIES Enlazar Programas (Manual)
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "SNIES Enlazar Programas (Manual)" → Run workflow.
+#
+# Modos seguros:
+#   dry_run=true  (default): simula el enlace; no escribe nada.
+#   dry_run=false           : aplica UPDATE con --apply CARGAR; sube backup JSON.
+#
+# Mapa aplicado (solo filas de UNIR / Internacional de La Rioja
+# con specialization_id IS NULL):
+#   108565 → 146, 109257 → 147, 109293 → 148
+#   (107416 → 109: ya enlazado; no se toca)
+#
+# Guards del script: aborta si algún código afectaría 0 o más de 5 filas.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry-run: lee BD pero no escribe cambios (default TRUE)"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: snies-enlazar-manual
+  cancel-in-progress: false
+
+jobs:
+  enlazar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUNBUFFERED: "1"
+      SNIES_DRY_RUN: ${{ github.event.inputs.dry_run }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run SNIES enlazar
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+
+          ARGS=()
+          if [ "$SNIES_DRY_RUN" = "true" ]; then
+            : # dry-run is the default; no extra flag needed
+          else
+            ARGS+=(--apply CARGAR)
+          fi
+
+          ARGS+=(--backup-out /tmp/snies_enlazar_backup.json)
+
+          echo "=== SNIES enlazar config ==="
+          echo "  dry_run : $SNIES_DRY_RUN"
+          echo "==========================="
+
+          python scripts/ingesta/enlazar_snies_programas.py "${ARGS[@]}" \
+            2>&1 | tee /tmp/snies_enlazar_output.txt
+
+          # Verificación estricta del modo reportado.
+          if [ "$SNIES_DRY_RUN" = "true" ]; then
+            EXPECTED_MODE="Mode: dry-run"
+          else
+            EXPECTED_MODE="Mode: live"
+          fi
+
+          if ! grep -qF "$EXPECTED_MODE" /tmp/snies_enlazar_output.txt 2>/dev/null; then
+            echo "ERROR: modo esperado '$EXPECTED_MODE' no encontrado en la salida." >&2
+            head -30 /tmp/snies_enlazar_output.txt >&2
+            exit 1
+          fi
+          echo "Mode check OK: '$EXPECTED_MODE' confirmado."
+
+      - name: Upload output log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snies-enlazar-output-${{ github.run_id }}
+          path: /tmp/snies_enlazar_output.txt
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Upload backup JSON
+        if: ${{ github.event.inputs.dry_run == 'false' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: snies-enlazar-backup-${{ github.run_id }}
+          path: /tmp/snies_enlazar_backup.json
+          retention-days: 90
+          if-no-files-found: warn

@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""
+Enlaza códigos SNIES con specialization_id en snies_estadisticas_programa.
+
+Mapa fijo (solo filas con nombre_ies ILIKE '%INTERNACIONAL DE LA RIOJA%'
+y specialization_id IS NULL; nunca sobrescribe un enlace existente):
+
+    108565 → specialization_id=146  (Negocios Internacionales)
+    109257 → specialization_id=147  (Negocios Internacionales)
+    109293 → specialization_id=148  (Educación Infantil)
+
+    107416 → ya enlazado (id=109); NO se toca.
+
+Uso:
+    python scripts/ingesta/enlazar_snies_programas.py              # dry-run
+    python scripts/ingesta/enlazar_snies_programas.py --apply CARGAR  # live
+
+Guards (abortan antes de cualquier escritura):
+  - Si algún código afectaría 0 filas → abort.
+  - Si algún código afectaría más de 5 filas → abort.
+
+En modo live:
+  - Escribe el backup en --backup-out (default: /tmp/snies_enlazar_backup.json).
+  - Verifica el enlace en la misma transacción antes del COMMIT.
+  - Emite "Mode: live" solo tras el COMMIT exitoso.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv(ROOT_DIR / ".env.local")
+except ImportError:
+    pass
+
+import psycopg2
+import psycopg2.extras
+from backend.database_config import get_connection_parameters
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Mapa fijo SNIES → specialization_id
+# ---------------------------------------------------------------------------
+
+SNIES_MAP: dict[int, int] = {
+    108565: 146,
+    109257: 147,
+    109293: 148,
+}
+
+NOMBRE_IES_FILTER = "%INTERNACIONAL DE LA RIOJA%"
+GUARD_MAX_ROWS = 5
+
+# ---------------------------------------------------------------------------
+# SQL
+# ---------------------------------------------------------------------------
+
+_SQL_PREVIEW = """
+SELECT
+    id,
+    codigo_snies,
+    anio,
+    nombre_programa,
+    specialization_id
+FROM public.snies_estadisticas_programa
+WHERE codigo_snies    = %(codigo)s
+  AND specialization_id IS NULL
+  AND nombre_ies ILIKE %(nombre_ies)s
+ORDER BY anio
+"""
+
+_SQL_UPDATE = """
+UPDATE public.snies_estadisticas_programa
+SET specialization_id = %(spec_id)s
+WHERE codigo_snies    = %(codigo)s
+  AND specialization_id IS NULL
+  AND nombre_ies ILIKE %(nombre_ies)s
+RETURNING id, codigo_snies, anio
+"""
+
+_SQL_VERIFY = """
+SELECT COUNT(*) AS n
+FROM public.snies_estadisticas_programa
+WHERE codigo_snies    = %(codigo)s
+  AND specialization_id = %(spec_id)s
+  AND nombre_ies ILIKE %(nombre_ies)s
+"""
+
+# ---------------------------------------------------------------------------
+# Conexión (psycopg2 directo; write-capable)
+# ---------------------------------------------------------------------------
+
+def _connect() -> psycopg2.extensions.connection:
+    cfg = get_connection_parameters()
+    return psycopg2.connect(
+        host=str(cfg["host"]),
+        port=int(cfg["port"]),
+        dbname=str(cfg["database"]),
+        user=str(cfg["user"]),
+        password=str(cfg["password"]),
+        sslmode=str(cfg["sslmode"]),
+        connect_timeout=int(cfg["connect_timeout"]),
+        cursor_factory=psycopg2.extras.RealDictCursor,
+    )
+
+
+def _run(cur, sql: str, params: dict) -> list[dict]:
+    cur.execute(sql, params)
+    return [dict(r) for r in cur.fetchall()]
+
+
+# ---------------------------------------------------------------------------
+# Core
+# ---------------------------------------------------------------------------
+
+def run(*, dry_run: bool, backup_out: Path) -> None:
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+
+            # ── 1. Preview + guards ─────────────────────────────────────────
+            preview: dict[int, list[dict]] = {}
+            for codigo, spec_id in SNIES_MAP.items():
+                rows = _run(cur, _SQL_PREVIEW, {
+                    "codigo": codigo,
+                    "nombre_ies": NOMBRE_IES_FILTER,
+                })
+                preview[codigo] = rows
+
+                if len(rows) == 0:
+                    logger.error(
+                        "Guard fallido: código %s afectaría 0 filas. Abortando.", codigo
+                    )
+                    sys.exit(1)
+                if len(rows) > GUARD_MAX_ROWS:
+                    logger.error(
+                        "Guard fallido: código %s afectaría %d filas (máximo %d). Abortando.",
+                        codigo, len(rows), GUARD_MAX_ROWS,
+                    )
+                    sys.exit(1)
+
+            # ── 2. Imprimir filas afectadas ─────────────────────────────────
+            logger.info("── Filas afectadas (preview) ────────────────────────")
+            for codigo, rows in preview.items():
+                spec_id = SNIES_MAP[codigo]
+                logger.info("  codigo=%s → specialization_id=%s (%d filas)", codigo, spec_id, len(rows))
+                for r in rows:
+                    logger.info(
+                        "    id=%-8s anio=%s nombre_programa=%r spec_actual=%s",
+                        r["id"], r["anio"], r.get("nombre_programa", ""), r["specialization_id"],
+                    )
+            logger.info("────────────────────────────────────────────────────")
+
+            if dry_run:
+                logger.info("Mode: dry-run")
+                logger.info("DRY-RUN activo — no se aplica ningún cambio.")
+                return
+
+            # ── 3. Backup JSON ──────────────────────────────────────────────
+            backup: list[dict] = []
+            for codigo, rows in preview.items():
+                for r in rows:
+                    backup.append({
+                        "id": r["id"],
+                        "codigo_snies": r["codigo_snies"],
+                        "anio": r["anio"],
+                        "specialization_id_prev": r["specialization_id"],
+                        "specialization_id_new": SNIES_MAP[codigo],
+                    })
+            backup_out.parent.mkdir(parents=True, exist_ok=True)
+            backup_out.write_text(json.dumps(backup, indent=2, default=str), encoding="utf-8")
+            logger.info("Backup JSON: %s (%d filas)", backup_out, len(backup))
+
+            # ── 4. UPDATE en transacción ────────────────────────────────────
+            updated_total = 0
+            for codigo, spec_id in SNIES_MAP.items():
+                rows_upd = _run(cur, _SQL_UPDATE, {
+                    "spec_id": spec_id,
+                    "codigo": codigo,
+                    "nombre_ies": NOMBRE_IES_FILTER,
+                })
+                updated_total += len(rows_upd)
+                logger.info("  UPDATE codigo=%s → %d filas actualizadas", codigo, len(rows_upd))
+
+            # ── 5. Verificación en la misma transacción ─────────────────────
+            for codigo, spec_id in SNIES_MAP.items():
+                rows_ok = _run(cur, _SQL_VERIFY, {
+                    "spec_id": spec_id,
+                    "codigo": codigo,
+                    "nombre_ies": NOMBRE_IES_FILTER,
+                })
+                n_verified = rows_ok[0]["n"] if rows_ok else 0
+                expected = len(preview[codigo])
+                if n_verified != expected:
+                    logger.error(
+                        "Verificación fallida: código %s esperaba %d filas enlazadas, encontró %d. "
+                        "Rollback.",
+                        codigo, expected, n_verified,
+                    )
+                    conn.rollback()
+                    sys.exit(1)
+                logger.info("  Verificado código=%s: %d filas con specialization_id=%s", codigo, n_verified, spec_id)
+
+            conn.commit()
+            logger.info("Mode: live")
+            logger.info("✓ %d filas enlazadas y verificadas.", updated_total)
+
+    except Exception:
+        conn.rollback()
+        logger.exception("Error — rollback aplicado.")
+        sys.exit(1)
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        description="Enlaza códigos SNIES con specialization_id (UNIR / Int. de La Rioja).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
+    )
+    p.add_argument(
+        "--apply",
+        metavar="PALABRA",
+        default=None,
+        help="Escribe 'CARGAR' para aplicar cambios en la BD. Sin este flag: dry-run.",
+    )
+    p.add_argument(
+        "--backup-out",
+        default="/tmp/snies_enlazar_backup.json",
+        metavar="PATH",
+        help="Ruta del backup JSON (default: /tmp/snies_enlazar_backup.json).",
+    )
+    return p
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s  %(levelname)-8s  %(message)s",
+        datefmt="%H:%M:%S",
+    )
+    args = _build_parser().parse_args()
+
+    if args.apply is None:
+        dry_run = True
+    elif args.apply == "CARGAR":
+        dry_run = False
+    else:
+        logger.error(
+            "Para aplicar cambios debes pasar exactamente: --apply CARGAR (recibido: %r).",
+            args.apply,
+        )
+        sys.exit(1)
+
+    run(dry_run=dry_run, backup_out=Path(args.backup_out))
+
+
+if __name__ == "__main__":
+    main()
