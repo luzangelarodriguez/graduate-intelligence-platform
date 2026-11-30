@@ -78,9 +78,24 @@ def _parse_patterns(sql_text: str) -> list[_Pattern]:
 # ---------------------------------------------------------------------------
 
 def _ilike(text: str, pattern: str) -> bool:
-    parts = pattern.split("%")
-    regex = ".*".join(re.escape(p).replace(r"\_", ".") for p in parts)
-    return bool(re.fullmatch(regex, text, re.IGNORECASE))
+    """Simulate PostgreSQL ILIKE: % matches any sequence, _ matches one character."""
+    result = []
+    i = 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == '\\' and i + 1 < len(pattern):
+            result.append(re.escape(pattern[i + 1]))
+            i += 2
+        elif c == '%':
+            result.append('.*')
+            i += 1
+        elif c == '_':
+            result.append('.')
+            i += 1
+        else:
+            result.append(re.escape(c))
+            i += 1
+    return bool(re.fullmatch(''.join(result), text, re.IGNORECASE))
 
 
 def _best_match(title: str, catalog: list[_Pattern]) -> _Pattern | None:
