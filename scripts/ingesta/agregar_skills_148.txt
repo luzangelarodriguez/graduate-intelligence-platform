@@ -1,0 +1,9 @@
+pedagogia|curriculo
+primera infancia|curriculo
+educacion preescolar|perfil_egreso
+educacion inicial|perfil_egreso
+jardin infantil|perfil_egreso
+docencia|perfil_egreso
+ensenanza|perfil_egreso
+pedagogia infantil|perfil_egreso
+desarrollo infantil|perfil_egreso
