@@ -265,24 +265,57 @@ def run(
 # CLI
 # ---------------------------------------------------------------------------
 
+def _resolve_keep_file(program_id: int, explicit: Path | None) -> Path:
+    """Return the keep-file path to use, or sys.exit(1) if not found."""
+    if explicit is not None:
+        p = explicit if explicit.is_absolute() else ROOT_DIR / explicit
+        if not p.exists():
+            print(
+                f"ERROR: keep-file no encontrado: {p}", file=sys.stderr
+            )
+            sys.exit(1)
+        return p
+    # Auto-detect
+    auto = ROOT_DIR / "scripts" / "ingesta" / f"keep_skills_{program_id}.txt"
+    if not auto.exists():
+        print(
+            f"ERROR: No se encontró archivo de keep para programa {program_id}. "
+            f"Usa --keep-file o crea {auto}.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    return auto
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Depura microcurriculo_skills de un programa según lista aprobada.",
     )
     parser.add_argument("--program-id", type=int, required=True,
                         help="especializacion_id del programa.")
-    parser.add_argument("--keep-file", type=Path, required=True,
-                        help="Archivo .txt con una skill normalizada por línea.")
+    parser.add_argument(
+        "--keep-file",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Archivo .txt con las habilidades a conservar (una por línea, "
+            "minúsculas, sin tildes). Por defecto se usa "
+            "scripts/ingesta/keep_skills_<program_id>.txt si existe."
+        ),
+    )
     parser.add_argument("--apply", action="store_true", default=False,
                         help="Aplica el borrado (default: ensayo).")
     parser.add_argument("--backup-dir", type=Path, default=Path("outputs"),
                         help="Directorio para el respaldo JSON (default: outputs/).")
     args = parser.parse_args(argv)
 
+    keep_file = _resolve_keep_file(args.program_id, args.keep_file)
+
     sys.exit(
         run(
             program_id=args.program_id,
-            keep_file=args.keep_file,
+            keep_file=keep_file,
             apply=args.apply,
             backup_dir=args.backup_dir,
         )

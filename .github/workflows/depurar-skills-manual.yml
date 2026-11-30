@@ -4,14 +4,14 @@ name: Depurar Skills Programa (Manual)
 # Lanzar desde: Actions → "Depurar Skills Programa (Manual)" → Run workflow.
 # apply=false por defecto: una corrida accidental solo imprime el ensayo.
 #
-# IMPORTANTE: solo hay keep-file para program_id=147. Cualquier otro id falla.
-# La protección contra escrituras accidentales la da apply=false en el script.
+# Si keep_file se deja vacío, el script busca automáticamente
+# scripts/ingesta/keep_skills_<program_id>.txt y falla si no existe.
 
 on:
   workflow_dispatch:
     inputs:
       program_id:
-        description: "especializacion_id del programa (solo '147' está soportado)"
+        description: "especializacion_id del programa"
         required: true
         type: string
       apply:
@@ -19,6 +19,10 @@ on:
         required: false
         default: false
         type: boolean
+      keep_file:
+        description: "Ruta relativa del archivo keep (default: scripts/ingesta/keep_skills_<program_id>.txt)"
+        required: false
+        default: ""
 
 # Una sola corrida a la vez por programa; una nueva espera a que termine la anterior.
 # cancel-in-progress: false para no interrumpir un borrado activo.
@@ -62,22 +66,22 @@ jobs:
             exit 1
           fi
 
-          # Solo hay keep-file para program_id=147.
-          KEEP_FILE="scripts/ingesta/keep_skills_147.txt"
-          if [ "$DS_PROGRAM_ID" != "147" ]; then
-            echo "ERROR: solo program_id=147 tiene keep-file en este repositorio." \
-                 "Recibido: '$DS_PROGRAM_ID'" >&2
-            exit 1
+          # Si se proporcionó keep_file, usarlo; si no, el script auto-detecta.
+          KEEP_FILE_ARG=""
+          DS_KEEP_FILE="${{ inputs.keep_file }}"
+          if [ -n "$DS_KEEP_FILE" ]; then
+            KEEP_FILE_ARG="--keep-file $DS_KEEP_FILE"
           fi
 
           # Construir argumentos.
-          ARGS=(--program-id "$DS_PROGRAM_ID" --keep-file "$KEEP_FILE" --backup-dir outputs/)
+          ARGS=(--program-id "$DS_PROGRAM_ID" --backup-dir outputs/)
+          [ -n "$KEEP_FILE_ARG" ] && ARGS+=($KEEP_FILE_ARG)
           [ "$DS_APPLY" = "true" ] && ARGS+=(--apply)
 
           echo "=== Depurar Skills config ==="
           echo "  program_id : $DS_PROGRAM_ID"
           echo "  apply      : $DS_APPLY"
-          echo "  keep_file  : $KEEP_FILE"
+          echo "  keep_file  : ${DS_KEEP_FILE:-auto (keep_skills_${DS_PROGRAM_ID}.txt)}"
           echo "============================="
 
           python scripts/ingesta/depurar_skills_programa.py "${ARGS[@]}" \
