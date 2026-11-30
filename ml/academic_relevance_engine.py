@@ -696,6 +696,22 @@ SKILLS_LOOKUP: List[str] = [
     "material didactico",
     "recursos didacticos",
     "ambientes de aprendizaje",
+    # --- Educación Infantil / keep_skills_148 — complemento canónico ---
+    "educacion psicomotriz", "coordinacion motriz", "desarrollo cognitivo",
+    "desarrollo integral de los ninos", "atencion temprana",
+    "atencion integral a la primera infancia", "politica educativa",
+    "educacion para la diversidad", "trastorno del espectro autista",
+    "planeacion didactica", "planeacion de actividades pedagogicas",
+    "estrategias didacticas", "informes pedagogicos", "diseno curricular",
+    "resolucion de conflictos", "mediacion escolar", "relaciones familia-escuela",
+    "escuela de padres", "orientacion familiar", "educacion emocional",
+    "educacion en valores", "autonomia personal", "habitos y rutinas",
+    "comprension lectora", "pensamiento logico matematico", "educacion ambiental",
+    "juego en educacion", "juego motor", "gamificacion",
+    "estrategias ludico pedagogicas", "aprendizaje cooperativo",
+    "innovacion educativa", "investigacion educativa", "neuroeducacion",
+    "competencias digitales", "tic en educacion infantil", "nutricion",
+    "higiene", "habitos saludables", "promocion de la salud",
 ]
 
 # Single-character and noise tokens that must never be treated as skills.
@@ -828,6 +844,90 @@ SKILL_ALIASES: Dict[str, str] = {
     "ie":                        "inteligencia emocional",
     # resiliencia
     "resilience":                "resiliencia",
+    "resiliency":                "resiliencia",
+    # atencion temprana
+    "intervencion temprana":          "atencion temprana",
+    "early intervention":             "atencion temprana",
+    # atencion integral a la primera infancia
+    "early childhood care":           "atencion integral a la primera infancia",
+    # planeacion didactica
+    "planificacion didactica":        "planeacion didactica",
+    "planeacion de clases":           "planeacion didactica",
+    "planificacion de clases":        "planeacion didactica",
+    "lesson planning":                "planeacion didactica",
+    # diseno curricular
+    "curriculum design":              "diseno curricular",
+    # trastorno del espectro autista
+    "autism spectrum disorder":       "trastorno del espectro autista",
+    "asd":                            "trastorno del espectro autista",
+    # resolucion de conflictos
+    "conflict resolution":            "resolucion de conflictos",
+    # relaciones familia-escuela
+    "relacion familia escuela":       "relaciones familia-escuela",
+    "trabajo con familias":           "relaciones familia-escuela",
+    "family engagement":              "relaciones familia-escuela",
+    # educacion emocional
+    "emotional education":            "educacion emocional",
+    # educacion en valores
+    "values education":               "educacion en valores",
+    # autonomia personal
+    "autonomy":                       "autonomia personal",
+    # habitos y rutinas
+    "routines":                       "habitos y rutinas",
+    # comprension lectora
+    "reading comprehension":          "comprension lectora",
+    # pensamiento logico matematico
+    "logico matematico":              "pensamiento logico matematico",
+    "pensamiento matematico":         "pensamiento logico matematico",
+    "mathematical thinking":          "pensamiento logico matematico",
+    # educacion ambiental
+    "environmental education":        "educacion ambiental",
+    # juego en educacion
+    "play-based learning":            "juego en educacion",
+    "play based learning":            "juego en educacion",
+    # juego motor
+    "gross motor skills":             "juego motor",
+    # gamificacion
+    "gamification":                   "gamificacion",
+    "game based learning":            "gamificacion",
+    # aprendizaje cooperativo
+    "cooperative learning":           "aprendizaje cooperativo",
+    # innovacion educativa
+    "educational innovation":         "innovacion educativa",
+    # investigacion educativa
+    "educational research":           "investigacion educativa",
+    # neuroeducacion
+    "neuroeducation":                 "neuroeducacion",
+    "brain based learning":           "neuroeducacion",
+    # competencias digitales
+    "digital literacy":               "competencias digitales",
+    # tic en educacion infantil
+    "ict in education":               "tic en educacion infantil",
+    # higiene
+    "habitos de higiene":             "higiene",
+    "sanidad e higiene":              "higiene",
+    # nutricion
+    "nutrition":                      "nutricion",
+    # habitos saludables
+    "healthy habits":                 "habitos saludables",
+    # promocion de la salud
+    "health promotion":               "promocion de la salud",
+    # desarrollo cognitivo
+    "cognitive development":          "desarrollo cognitivo",
+    # coordinacion motriz
+    "motor skills":                   "coordinacion motriz",
+    # desarrollo socioemocional
+    "socio-emotional development":    "desarrollo socioemocional",
+    "socioemotional development":     "desarrollo socioemocional",
+    # desarrollo del lenguaje
+    "language development":           "desarrollo del lenguaje",
+    # dificultades de aprendizaje
+    "special education needs":        "dificultades de aprendizaje",
+    "learning difficulties":          "dificultades de aprendizaje",
+    # evaluacion formativa
+    "formative assessment":           "evaluacion formativa",
+    # educacion inclusiva
+    "inclusive education":            "educacion inclusiva",
 }
 
 # Pre-normalise the lookup list once at import time; skip excluded tokens.
