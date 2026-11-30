@@ -40,7 +40,7 @@ from ml.academic_relevance_engine import connect
 def _run(conn, sql: str, params=None):
     with conn.cursor() as cur:
         cur.execute(sql, params or ())
-        return cur.fetchall()
+        return [tuple(r.values()) if isinstance(r, dict) else tuple(r) for r in cur.fetchall()]
 
 
 # ---------------------------------------------------------------------------
