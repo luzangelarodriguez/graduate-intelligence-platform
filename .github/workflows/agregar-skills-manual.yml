@@ -1,0 +1,103 @@
+name: Agregar Skills Programa (Manual)
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "Agregar Skills Programa (Manual)" → Run workflow.
+# apply=false por defecto: una corrida accidental solo imprime el ensayo.
+#
+# Lee scripts/ingesta/agregar_skills_<program_id>.txt (formato skill|origen)
+# e inserta las skills en microcurriculo_skills asociadas a la asignatura
+# definida en el mapa _ASIGNATURA_MAP del script.
+
+on:
+  workflow_dispatch:
+    inputs:
+      program_id:
+        description: "especializacion_id del programa"
+        required: true
+        type: string
+      apply:
+        description: "Aplicar inserts reales (default FALSE = ensayo)"
+        required: false
+        default: false
+        type: boolean
+
+# Una sola corrida a la vez por programa; una nueva espera a que termine la anterior.
+# cancel-in-progress: false para no interrumpir un insert activo.
+concurrency:
+  group: agregar-skills-${{ github.event.inputs.program_id }}
+  cancel-in-progress: false
+
+jobs:
+  agregar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUNBUFFERED: "1"
+      AS_PROGRAM_ID: ${{ github.event.inputs.program_id }}
+      AS_APPLY:      ${{ github.event.inputs.apply }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run agregar-skills
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+
+          # Validar program_id: debe ser entero positivo.
+          if ! [[ "$AS_PROGRAM_ID" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: program_id debe ser un número entero positivo (recibido: '$AS_PROGRAM_ID')" >&2
+            exit 1
+          fi
+
+          # Construir argumentos.
+          ARGS=(--program-id "$AS_PROGRAM_ID" --backup-dir outputs/)
+          [ "$AS_APPLY" = "true" ] && ARGS+=(--apply)
+
+          echo "=== Agregar Skills config ==="
+          echo "  program_id : $AS_PROGRAM_ID"
+          echo "  apply      : $AS_APPLY"
+          echo "============================="
+
+          python scripts/ingesta/agregar_skills_programa.py "${ARGS[@]}" \
+            | tee /tmp/agregar_output.txt
+
+          # Verificar que el modo reportado sea coherente con AS_APPLY.
+          REPORTED_MODE=$(grep -m1 "^Mode" /tmp/agregar_output.txt)
+          echo "Reported: $REPORTED_MODE"
+          if [ "$AS_APPLY" = "false" ]; then
+            if echo "$REPORTED_MODE" | grep -q "live"; then
+              echo "ERROR: apply=false pero el script reportó modo live." >&2
+              exit 1
+            fi
+          else
+            if ! echo "$REPORTED_MODE" | grep -q "live"; then
+              echo "ERROR: apply=true pero el script no reportó modo live." >&2
+              exit 1
+            fi
+          fi
+          echo "Mode check OK: $REPORTED_MODE"
+
+      - name: Upload report and backup
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agregar-skills-${{ github.event.inputs.program_id }}-${{ github.run_id }}
+          path: |
+            /tmp/agregar_output.txt
+            outputs/agregar_skills_${{ github.event.inputs.program_id }}_*.json
+          retention-days: 30
+          if-no-files-found: warn
