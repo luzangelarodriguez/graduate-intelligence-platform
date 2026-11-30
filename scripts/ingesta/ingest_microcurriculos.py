@@ -1428,6 +1428,52 @@ def _insert_especializacion(cur, programa: str, nivel: str) -> int:
     return cur.fetchone()[0]
 
 
+def _resolve_esp_id(cur, esp_id: int, programa_nombre: str, nivel: str) -> int:
+    """Resolve or create an especializacion with an explicit id.
+
+    - id exists and normalized name matches → return esp_id (no INSERT)
+    - id exists with different name → sys.exit(1)
+    - id not found → INSERT with explicit id; if esp_id > last_value, setval(seq, MAX(id))
+
+    Must be called inside an open transaction; caller commits.
+    """
+    cur.execute(
+        "SELECT id, nombre FROM especializaciones WHERE id = %s",
+        (esp_id,),
+    )
+    row = cur.fetchone()
+    if row:
+        found_id, found_nombre = row
+        if _norm(found_nombre) == _norm(programa_nombre):
+            return found_id
+        sys.exit(
+            f"ERROR --esp-id: id={esp_id} ya existe con nombre={found_nombre!r}, "
+            f"no coincide con --programa={programa_nombre!r}. Abortado."
+        )
+
+    nivel_display = _NIVEL_MAP.get(nivel.lower(), "Especialización")
+    cur.execute(
+        """
+        INSERT INTO especializaciones (id, nombre, nivel, estado, modalidad)
+        VALUES (%s, %s, %s, 'Activo', 'Virtual')
+        """,
+        (esp_id, programa_nombre, nivel_display),
+    )
+
+    cur.execute("SELECT pg_get_serial_sequence('especializaciones', 'id')")
+    seq_row = cur.fetchone()
+    if seq_row and seq_row[0]:
+        seq_name = seq_row[0]
+        cur.execute(f"SELECT last_value FROM {seq_name}")
+        lv_row = cur.fetchone()
+        if lv_row and esp_id > lv_row[0]:
+            cur.execute("SELECT MAX(id) FROM especializaciones")
+            max_id = (cur.fetchone() or [esp_id])[0] or esp_id
+            cur.execute("SELECT setval(%s, %s)", (seq_name, max_id))
+
+    return esp_id
+
+
 def _insert_microcurriculo(cur, record: dict, esp_id: int) -> int | None:
     """Idempotent: SELECT by document_hash first; INSERT only if absent."""
     cur.execute(
@@ -1713,6 +1759,16 @@ def main() -> None:
         "--especializacion-id", dest="especializacion_id", type=int, default=None,
         metavar="ID",
         help="Usar este id de especializaciones sin búsqueda (para nombres ambiguos)",
+    )
+    parser.add_argument(
+        "--esp-id", dest="esp_id", type=int, default=None,
+        metavar="N",
+        help=(
+            "Usar exactamente id=N en especializaciones. "
+            "Si la fila existe y el nombre normalizado coincide, se usa sin INSERT. "
+            "Si existe con otro nombre, aborta. "
+            "Si no existe, inserta con id=N explícito y actualiza la secuencia si N > last_value."
+        ),
     )
     parser.add_argument(
         "--reemplazar-skills", dest="reemplazar_skills", action="store_true",
@@ -2137,7 +2193,35 @@ def main() -> None:
             print("  (El script usa SELECT-before-INSERT — no depende de ON CONFLICT.)")
 
         # Resolve especializacion
-        if args.especializacion_id is not None:
+        _esp_id_create_in_txn = False  # True when --esp-id needs INSERT inside the main txn
+        if args.esp_id is not None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, nombre FROM especializaciones WHERE id = %s",
+                    (args.esp_id,),
+                )
+                _pre_row = cur.fetchone()
+            if _pre_row:
+                if _norm(_pre_row[1]) != _norm(args.programa):
+                    conn.close()
+                    sys.exit(
+                        f"ERROR --esp-id: id={args.esp_id} existe con nombre={_pre_row[1]!r}, "
+                        f"no coincide con --programa={args.programa!r}. Abortado."
+                    )
+                esp_id = _pre_row[0]
+                print(f"  Programa (--esp-id, existente): id={esp_id}  {_pre_row[1]!r}")
+            else:
+                nivel_display = _NIVEL_MAP.get(args.nivel.lower(), "Especialización")
+                print(f"\n  INSERT propuesto (con id explícito):")
+                print(f"    INSERT INTO especializaciones (id, nombre, nivel, estado, modalidad)")
+                print(f"    VALUES ({args.esp_id}, {args.programa!r}, {nivel_display!r}, 'Activo', 'Virtual')")
+                resp = input(f"  ¿Crear nuevo programa id={args.esp_id}? [s/N]: ").strip().lower()
+                if resp not in {"s", "si", "sí", "y", "yes"}:
+                    conn.close()
+                    sys.exit("Cancelado.")
+                esp_id = args.esp_id
+                _esp_id_create_in_txn = True
+        elif args.especializacion_id is not None:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT id, nombre FROM especializaciones WHERE id = %s",
@@ -2182,12 +2266,16 @@ def main() -> None:
                 )
 
         # Single transaction: all microcurriculos + skills
+        # (when --esp-id creates a new row, that INSERT is also inside this transaction)
         from api.microcurriculo_filters import es_fila_de_prueba
         inserted: list[dict] = []
         skipped_idempotent = 0
         skipped_prueba = 0
         try:
             with conn.cursor() as cur:
+                if _esp_id_create_in_txn:
+                    _resolve_esp_id(cur, esp_id, args.programa, args.nivel)
+                    print(f"  Programa creado en transacción: id={esp_id}")
                 for rec in records:
                     if es_fila_de_prueba(rec["source_document"], rec["asignatura"]):
                         print(f"  [es_fila_de_prueba] SKIP  {rec['asignatura']!r}")
