@@ -15,12 +15,15 @@ Comportamiento:
   - Con --dry-run muestra el plan sin tocar la base de datos ni pedir confirmación.
   - En modo live, requiere confirmación interactiva o --yes/-y para proceder.
     Sin --yes y sin terminal interactiva (p.ej. CI) el script aborta con exit 1.
+  - Con --apply-migrations aplica las migraciones 034 y 035 antes de la homologación
+    (ambas son idempotentes). Solo tiene efecto en modo live (no dry-run).
 
 Uso:
     python scripts/run_job_homologation.py --dry-run
     python scripts/run_job_homologation.py --yes
     python scripts/run_job_homologation.py --rerun --yes
     python scripts/run_job_homologation.py --dry-run --limit 100
+    python scripts/run_job_homologation.py --apply-migrations --yes
 """
 from __future__ import annotations
 
@@ -45,6 +48,26 @@ import psycopg2.extras
 from backend.database_config import get_connection_parameters
 
 logger = logging.getLogger(__name__)
+
+_MIGRATIONS = [
+    "034_occupational_profiles_negocios_internacionales.sql",
+    "035_occupational_profiles_educacion_infantil.sql",
+]
+
+
+# ---------------------------------------------------------------------------
+# Migraciones (idempotentes — ON CONFLICT DO NOTHING)
+# ---------------------------------------------------------------------------
+
+def _apply_migrations(conn: "psycopg2.extensions.connection") -> None:
+    migrations_dir = ROOT_DIR / "database" / "migrations"
+    for filename in _MIGRATIONS:
+        path = migrations_dir / filename
+        sql = path.read_text(encoding="utf-8")
+        with conn.cursor() as cur:
+            cur.execute(sql)
+        conn.commit()
+        logger.info("Migration applied: %s", filename)
 
 
 # ---------------------------------------------------------------------------
@@ -138,7 +161,8 @@ RETURNING j.id
 # Core
 # ---------------------------------------------------------------------------
 
-def run(*, dry_run: bool, rerun: bool, limit: int | None, yes: bool = False) -> None:
+def run(*, dry_run: bool, rerun: bool, limit: int | None, yes: bool = False,
+        apply_migrations: bool = False) -> None:
     estados = ["pending", "auto"] if rerun else ["pending"]
     limit_subquery = (
         f"AND j.id IN ("
@@ -152,6 +176,11 @@ def run(*, dry_run: bool, rerun: bool, limit: int | None, yes: bool = False) -> 
 
     conn = _connect()
     try:
+        if apply_migrations and not dry_run:
+            logger.info("── Aplicando migraciones 034 y 035 ─────────────────")
+            _apply_migrations(conn)
+            logger.info("────────────────────────────────────────────────────")
+
         with conn.cursor() as cur:
             # ── 1. Simulación (siempre, incluido dry-run) ──────────────────
             cur.execute(
@@ -273,6 +302,15 @@ def _build_parser() -> argparse.ArgumentParser:
             "Obligatorio cuando stdin no es una terminal (CI, cron)."
         ),
     )
+    p.add_argument(
+        "--apply-migrations",
+        action="store_true",
+        dest="apply_migrations",
+        help=(
+            "Aplica las migraciones 034 y 035 (idempotentes) antes de la homologación. "
+            "Solo tiene efecto en modo live (ignorado con --dry-run)."
+        ),
+    )
     return p
 
 
@@ -283,7 +321,13 @@ def main() -> None:
         datefmt="%H:%M:%S",
     )
     args = _build_parser().parse_args()
-    run(dry_run=args.dry_run, rerun=args.rerun, limit=args.limit, yes=args.yes)
+    run(
+        dry_run=args.dry_run,
+        rerun=args.rerun,
+        limit=args.limit,
+        yes=args.yes,
+        apply_migrations=args.apply_migrations,
+    )
 
 
 if __name__ == "__main__":
