@@ -135,6 +135,7 @@ const PROGRAMS = [
   { id: 9,   label: 'Dirección y Gestión de Proyectos', nombre: 'Especialización en Dirección y Gestión de Proyectos', creditos: 24, duracion: '2', periodicidad: 'Semestral' },
   { id: 109, label: 'Ingeniería Informática',           nombre: 'Ingeniería Informática',                             creditos: null, duracion: '4', periodicidad: 'Semestral' },
   { id: 146, label: 'Marketing y Publicidad',           nombre: 'Pregrado en Marketing y Publicidad',                creditos: null, duracion: '5', periodicidad: 'Semestral' },
+  { id: 147, label: 'Negocios Internacionales',         nombre: 'Pregrado en Negocios Internacionales',              creditos: null, duracion: '5', periodicidad: 'Semestral' },
 ];
 
 // ─── Nav items ────────────────────────────────────────────────────────────────
