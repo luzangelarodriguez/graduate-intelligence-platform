@@ -63,17 +63,27 @@ def _discover_148(storage_dir: Path) -> list[dict]:
     """
     Discover and parse all files under storage_dir, return only records
     that belong to program 148. Aborts with exit(1) if any file fails to parse.
+
+    When storage_dir itself contains a 148 name fragment (e.g. the user passes
+    --storage-dir to the specific LEI folder), ALL records from that folder are
+    treated as belonging to program 148 regardless of the parsed 'programa' field.
     """
     import scripts.load_microcurriculos as lm
+
+    # If the storage_dir path itself encodes the program name, trust it.
+    storage_is_148 = any(
+        frag in _normalize_prog(str(storage_dir)) for frag in _PROG_148_FRAGMENTS
+    )
 
     # Temporarily override STORAGE_DIR in the module
     orig_storage = lm.STORAGE_DIR
     lm.STORAGE_DIR = storage_dir
     try:
-        # discover_all uses lm.STORAGE_DIR internally
         records_all = []
         for path in sorted(storage_dir.rglob("*")):
             if path.suffix.lower() not in (".docx", ".pdf"):
+                continue
+            if path.name.startswith("~$"):  # skip Word/Excel temp lock files
                 continue
             try:
                 folder = path.relative_to(storage_dir).parts[0]
@@ -99,7 +109,7 @@ def _discover_148(storage_dir: Path) -> list[dict]:
     finally:
         lm.STORAGE_DIR = orig_storage
 
-    return [r for r in records_all if _is_148_record(r)]
+    return [r for r in records_all if _is_148_record(r) or storage_is_148]
 
 
 def run(*, dry_run: bool, backup_out: Path, storage_dir: Path) -> None:

@@ -364,5 +364,99 @@ class TestIs148Record(unittest.TestCase):
         self.assertFalse(_is_148_record({"programa": "Pregrado en Marketing y Publicidad"}))
 
 
+# ---------------------------------------------------------------------------
+# 10. ~$ temp-file filter and storage_dir path fallback
+# ---------------------------------------------------------------------------
+
+class TestTempFileFilter(unittest.TestCase):
+    """
+    _discover_148 must skip Word/Excel ~$ lock files and not call exit(1) on them.
+    """
+
+    def test_tilde_dollar_docx_is_skipped(self):
+        """
+        A ~$*.docx temp file must be silently ignored.
+        _discover_148 must return [] (empty list) rather than calling sys.exit(1)
+        or raising any exception when only temp files are present.
+        The 0-records guard lives in run(), not in _discover_148().
+        """
+        from scripts.ingesta.cargar_microcurriculos_148 import _discover_148
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            temp_file = tmpdir / "~$Didactica de las Matematicas.docx"
+            temp_file.write_bytes(b"\x00" * 16)
+
+            # Must NOT raise, must return an empty list (temp file skipped, no real files)
+            result = _discover_148(tmpdir)
+            self.assertEqual(result, [])
+
+    def test_tilde_dollar_file_not_in_records(self):
+        """
+        Verify that ~$ files are excluded from rglob processing:
+        only non-temp .docx/.pdf files should reach the parser.
+        """
+        from pathlib import Path as _Path
+        import scripts.ingesta.cargar_microcurriculos_148 as mod
+
+        collected: list[_Path] = []
+
+        def fake_parse(path: _Path):
+            collected.append(path)
+            return None  # triggers [parsed] if parsed else [] → 0 records
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = _Path(tmp)
+            real_file = tmpdir / "Asignatura1.docx"
+            real_file.write_bytes(b"\x50\x4b\x03\x04")  # PK header (zip magic)
+            temp_file = tmpdir / "~$Asignatura1.docx"
+            temp_file.write_bytes(b"\x00" * 16)
+
+            with patch("scripts.load_microcurriculos.parse_standard_docx", side_effect=fake_parse):
+                try:
+                    mod._discover_148(tmpdir)
+                except SystemExit:
+                    pass  # guard fires — expected
+
+            paths_seen = [p.name for p in collected]
+            self.assertIn("Asignatura1.docx", paths_seen)
+            self.assertNotIn("~$Asignatura1.docx", paths_seen)
+
+
+class TestStorageDirPathFallback(unittest.TestCase):
+    """
+    When --storage-dir contains a 148 fragment in its own path, all records
+    from that dir are accepted even if the parsed 'programa' field is empty.
+    """
+
+    def test_storage_dir_with_educacion_infantil_accepts_empty_programa(self):
+        from scripts.ingesta.cargar_microcurriculos_148 import _normalize_prog, _PROG_148_FRAGMENTS
+
+        # Simulate the path the user will pass
+        path_str = "storage/test_microcurriculos/Pregrado/Licenciatura en Educación Infantil/MICROCURRÍCULOS LEI"
+        norm = _normalize_prog(path_str)
+        matched = any(frag in norm for frag in _PROG_148_FRAGMENTS)
+        self.assertTrue(matched, f"Expected a 148 fragment in '{norm}'")
+
+    def test_storage_dir_without_fragment_does_not_bypass_filter(self):
+        from scripts.ingesta.cargar_microcurriculos_148 import _normalize_prog, _PROG_148_FRAGMENTS
+
+        path_str = "storage/test_microcurriculos"
+        norm = _normalize_prog(path_str)
+        matched = any(frag in norm for frag in _PROG_148_FRAGMENTS)
+        self.assertFalse(matched)
+
+    def test_is_148_record_still_works_for_explicit_name(self):
+        self.assertTrue(_is_148_record({"programa": "Licenciatura en Educación Infantil UNIR"}))
+
+    def test_criminologia_path_does_not_trigger_148_fallback(self):
+        from scripts.ingesta.cargar_microcurriculos_148 import _normalize_prog, _PROG_148_FRAGMENTS
+
+        path_str = "storage/test_microcurriculos/Especialización en Criminología"
+        norm = _normalize_prog(path_str)
+        matched = any(frag in norm for frag in _PROG_148_FRAGMENTS)
+        self.assertFalse(matched)
+
+
 if __name__ == "__main__":
     unittest.main()
