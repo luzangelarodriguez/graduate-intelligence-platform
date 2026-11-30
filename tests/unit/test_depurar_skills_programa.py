@@ -40,8 +40,8 @@ from scripts.ingesta.depurar_skills_programa import (
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _row(id_: int, nombre: str, microcurriculo_id: int = 1) -> dict:
-    return {"id": id_, "nombre": nombre, "microcurriculo_id": microcurriculo_id}
+def _row(id_: int, skill_normalized: str, microcurriculo_id: int = 1, skill_original: str | None = None) -> dict:
+    return {"id": id_, "skill_normalized": skill_normalized, "microcurriculo_id": microcurriculo_id, "skill_original": skill_original or skill_normalized}
 
 
 def _make_mock_conn(rows: list[dict]):
@@ -50,9 +50,9 @@ def _make_mock_conn(rows: list[dict]):
     mock_cur = MagicMock()
     mock_cur.__enter__ = lambda s: s
     mock_cur.__exit__ = MagicMock(return_value=False)
-    mock_cur.description = [("id",), ("nombre",), ("microcurriculo_id",)]
+    mock_cur.description = [("id",), ("skill_normalized",), ("microcurriculo_id",)]
     mock_cur.fetchall.return_value = [
-        (r["id"], r["nombre"], r["microcurriculo_id"]) for r in rows
+        (r["id"], r["skill_normalized"], r["microcurriculo_id"]) for r in rows
     ]
     mock_conn.cursor.return_value = mock_cur
     return mock_conn, mock_cur
@@ -193,7 +193,7 @@ class TestCheckSafety:
 class TestFetchRowsSQL:
     def test_query_joins_microcurriculos_and_filters_by_specialization_id(self):
         cur = MagicMock()
-        cur.description = [("id",), ("nombre",), ("microcurriculo_id",)]
+        cur.description = [("id",), ("skill_normalized",), ("microcurriculo_id",)]
         cur.fetchall.return_value = [(1, "aduanas", 10)]
 
         fetch_rows(cur, program_id=147)
@@ -208,7 +208,7 @@ class TestFetchRowsSQL:
 
     def test_does_not_touch_other_tables(self):
         cur = MagicMock()
-        cur.description = [("id",), ("nombre",)]
+        cur.description = [("id",), ("skill_normalized",)]
         cur.fetchall.return_value = []
 
         fetch_rows(cur, program_id=1)
@@ -220,23 +220,23 @@ class TestFetchRowsSQL:
     def test_returns_dicts_with_tuple_rows(self):
         """Plain cursor (tuples) → dicts using cur.description."""
         cur = MagicMock()
-        cur.description = [("id",), ("nombre",), ("microcurriculo_id",)]
+        cur.description = [("id",), ("skill_normalized",), ("microcurriculo_id",)]
         cur.fetchall.return_value = [(42, "logistica", 7)]
 
         rows = fetch_rows(cur, 147)
-        assert rows == [{"id": 42, "nombre": "logistica", "microcurriculo_id": 7}]
+        assert rows == [{"id": 42, "skill_normalized": "logistica", "microcurriculo_id": 7}]
 
     def test_returns_dicts_with_realdict_rows(self):
         """RealDictCursor rows (have .keys()) → dict() directly."""
         cur = MagicMock()
         fake_row = MagicMock()
-        fake_row.keys.return_value = ["id", "nombre"]
+        fake_row.keys.return_value = ["id", "skill_normalized"]
         # dict(fake_row) would just call fake_row.keys() — simulate a real dict
-        actual_dict = {"id": 99, "nombre": "aduanas"}
+        actual_dict = {"id": 99, "skill_normalized": "aduanas"}
         cur.fetchall.return_value = [actual_dict]  # real dict has .keys()
 
         rows = fetch_rows(cur, 147)
-        assert rows == [{"id": 99, "nombre": "aduanas"}]
+        assert rows == [{"id": 99, "skill_normalized": "aduanas"}]
 
     def test_empty_result(self):
         cur = MagicMock()
@@ -258,7 +258,7 @@ class TestWriteBackup:
         assert len(data["deleted_rows"]) == 2
 
     def test_backup_contains_all_row_data(self, tmp_path):
-        row = {"id": 99, "nombre": "aduanas", "microcurriculo_id": 5, "extra": "val"}
+        row = {"id": 99, "skill_normalized": "aduanas", "microcurriculo_id": 5, "extra": "val"}
         path = write_backup([row], tmp_path, program_id=147)
         data = json.loads(path.read_text())
         saved = data["deleted_rows"][0]
