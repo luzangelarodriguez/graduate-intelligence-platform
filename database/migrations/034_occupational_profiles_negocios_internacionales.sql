@@ -1,4 +1,4 @@
--- Migration 033: occupational profiles — Comercio Exterior, Logística Internacional,
+-- Migration 034: occupational profiles — Comercio Exterior, Logística Internacional,
 --                Compras y Negocios Internacionales
 --
 -- Adds 9 profiles and their ILIKE mapping patterns for the

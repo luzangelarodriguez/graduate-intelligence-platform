@@ -1,14 +1,14 @@
 """
 Tests de los patrones ILIKE para el catálogo de perfiles ocupacionales
-de Negocios Internacionales (migration 033).
+de Negocios Internacionales (migration 034).
 
 Estrategia: Python-only, sin BD.
   - _ilike(text, pattern) simula ILIKE de PostgreSQL.
   - _best_match(title, catalog) aplica la misma lógica que el motor:
       mayor confianza gana; empate → id menor (orden de inserción).
   - CATALOG_032 recoge los patrones de la migración base.
-  - CATALOG_033 recoge los patrones de la nueva migración.
-  - CATALOG_ALL = CATALOG_032 + CATALOG_033 (orden preservado).
+  - CATALOG_034 recoge los patrones de la nueva migración.
+  - CATALOG_ALL = CATALOG_032 + CATALOG_034 (orden preservado).
 
 Clases de prueba:
   1. TestNuevosPerfiles032      — títulos reales caen en el perfil esperado.
@@ -93,10 +93,10 @@ CATALOG_032: list[Pattern] = [
 ]
 
 # ---------------------------------------------------------------------------
-# Migration 033 — Negocios Internacionales patterns
+# Migration 034 — Negocios Internacionales patterns
 # ---------------------------------------------------------------------------
 
-CATALOG_033: list[Pattern] = [
+CATALOG_034: list[Pattern] = [
     # Analista de Comercio Exterior
     Pattern("Analista de Comercio Exterior",            "%comercio exterior%",              0.950),
     Pattern("Analista de Comercio Exterior",            "%foreign trade%",                  0.900),
@@ -132,7 +132,7 @@ CATALOG_033: list[Pattern] = [
     Pattern("Ejecutivo de Desarrollo Internacional",    "%ejecutivo internacional%",        0.830),
 ]
 
-CATALOG_ALL: list[Pattern] = CATALOG_032 + CATALOG_033
+CATALOG_ALL: list[Pattern] = CATALOG_032 + CATALOG_034
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +141,7 @@ CATALOG_ALL: list[Pattern] = CATALOG_032 + CATALOG_033
 
 class TestNuevosPerfilesNegocios:
     """Real job titles from the Negocios Internacionales domain must resolve
-    to the expected profile when all patterns (032 + 033) are active."""
+    to the expected profile when all patterns (032 + 034) are active."""
 
     def test_analista_aduanas_jr(self):
         assert _best_match("Analista de Aduanas Jr", CATALOG_ALL) == "Analista de Aduanas"
@@ -206,7 +206,7 @@ class TestNuevosPerfilesNegocios:
 
 class TestSnapshotPerfiles032:
     """Titles that resolved to a 032 profile must still resolve to the same
-    profile when the 033 patterns are added (CATALOG_ALL)."""
+    profile when the 034 patterns are added (CATALOG_ALL)."""
 
     @pytest.mark.parametrize("title,expected", [
         ("Analista de Proyectos Senior",             "Analista de Proyectos"),
@@ -230,11 +230,11 @@ class TestSnapshotPerfiles032:
         result_all = _best_match(title, CATALOG_ALL)
         assert result_032 == expected, f"Baseline broken for '{title}': {result_032!r}"
         assert result_all == expected, (
-            f"Profile changed after 033 for '{title}': was {expected!r}, got {result_all!r}"
+            f"Profile changed after 034 for '{title}': was {expected!r}, got {result_all!r}"
         )
 
     def test_marketing_manager_unmatched_in_032(self):
-        """'Marketing Digital Manager' has no profile in 032 and should stay unmatched after 033."""
+        """'Marketing Digital Manager' has no profile in 032 and should stay unmatched after 034."""
         assert _best_match("Marketing Digital Manager", CATALOG_032) is None
         assert _best_match("Marketing Digital Manager", CATALOG_ALL) is None
 
@@ -242,12 +242,12 @@ class TestSnapshotPerfiles032:
         title = "Analista de Proyectos"
         result = _best_match(title, CATALOG_ALL)
         assert result == "Analista de Proyectos", (
-            f"New 033 patterns must not capture '{title}': got {result!r}"
+            f"New 034 patterns must not capture '{title}': got {result!r}"
         )
 
     def test_project_manager_not_captured_by_new_patterns(self):
         result = _best_match("Project Manager Comercio", CATALOG_ALL)
-        # 'Project Manager' pattern (0.940) must beat any 033 pattern
+        # 'Project Manager' pattern (0.940) must beat any 034 pattern
         assert result == "Gerente de Proyectos"
 
 
