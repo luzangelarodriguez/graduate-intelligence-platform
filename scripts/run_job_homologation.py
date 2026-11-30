@@ -13,11 +13,13 @@ Comportamiento:
   - Jobs sin match quedan en 'pending' sin modificación.
   - Con --rerun también reprocesa jobs ya en estado 'auto'.
   - Con --dry-run muestra el plan sin tocar la base de datos ni pedir confirmación.
+  - En modo live, requiere confirmación interactiva o --yes/-y para proceder.
+    Sin --yes y sin terminal interactiva (p.ej. CI) el script aborta con exit 1.
 
 Uso:
     python scripts/run_job_homologation.py --dry-run
-    python scripts/run_job_homologation.py
-    python scripts/run_job_homologation.py --rerun
+    python scripts/run_job_homologation.py --yes
+    python scripts/run_job_homologation.py --rerun --yes
     python scripts/run_job_homologation.py --dry-run --limit 100
 """
 from __future__ import annotations
@@ -136,7 +138,7 @@ RETURNING j.id
 # Core
 # ---------------------------------------------------------------------------
 
-def run(*, dry_run: bool, rerun: bool, limit: int | None) -> None:
+def run(*, dry_run: bool, rerun: bool, limit: int | None, yes: bool = False) -> None:
     estados = ["pending", "auto"] if rerun else ["pending"]
     limit_subquery = (
         f"AND j.id IN ("
@@ -182,18 +184,28 @@ def run(*, dry_run: bool, rerun: bool, limit: int | None) -> None:
             logger.info("─────────────────────────────────────────────────────")
 
             if dry_run:
+                logger.info("Mode: dry-run")
                 logger.info("DRY-RUN activo — no se aplica ningún cambio ni se pide confirmación.")
                 return
 
             # ── 2. Confirmación interactiva ────────────────────────────────
-            respuesta = input(
-                f"\n¿Confirmas actualizar {total} jobs en producción? "
-                "Escribe 'si' para continuar: "
-            ).strip().lower()
-            if respuesta != "si":
-                logger.info("Operación cancelada por el usuario.")
-                conn.rollback()
-                return
+            if not yes:
+                if not sys.stdin.isatty():
+                    logger.error(
+                        "Modo live sin terminal interactiva y sin --yes. "
+                        "Pasa --yes para confirmar en entornos no interactivos."
+                    )
+                    sys.exit(1)
+                respuesta = input(
+                    f"\n¿Confirmas actualizar {total} jobs en producción? "
+                    "Escribe 'si' para continuar: "
+                ).strip().lower()
+                if respuesta != "si":
+                    logger.info("Operación cancelada por el usuario.")
+                    conn.rollback()
+                    return
+
+            logger.info("Mode: live")
 
             # ── 3. Backup de filas afectadas ───────────────────────────────
             fecha = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -253,6 +265,14 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="Procesa solo los primeros N jobs (para pruebas).",
     )
+    p.add_argument(
+        "--yes", "-y",
+        action="store_true",
+        help=(
+            "Omite la confirmación interactiva en modo live. "
+            "Obligatorio cuando stdin no es una terminal (CI, cron)."
+        ),
+    )
     return p
 
 
@@ -263,7 +283,7 @@ def main() -> None:
         datefmt="%H:%M:%S",
     )
     args = _build_parser().parse_args()
-    run(dry_run=args.dry_run, rerun=args.rerun, limit=args.limit)
+    run(dry_run=args.dry_run, rerun=args.rerun, limit=args.limit, yes=args.yes)
 
 
 if __name__ == "__main__":
