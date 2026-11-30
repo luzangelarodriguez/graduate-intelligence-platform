@@ -98,7 +98,11 @@ jobs:
           set -euo pipefail
 
           ARGS=()
-          [ "$HOM_DRY_RUN" = "true" ] && ARGS+=(--dry-run)
+          if [ "$HOM_DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          else
+            ARGS+=(--yes)
+          fi
 
           echo "=== Homologación config ==="
           echo "  apply_migration : $HOM_APPLY_MIGRATION"
@@ -109,17 +113,20 @@ jobs:
             | tee /tmp/homologacion_output.txt
 
           # Verificar coherencia del modo reportado.
-          REPORTED=$(grep -m1 "^.*DRY-RUN\|^.*dry.run\|^.*dry_run\|^.*live\|^.*Modo\|^.*mode" \
-                     /tmp/homologacion_output.txt 2>/dev/null || echo "(sin línea de modo)")
-          echo "Output summary: $REPORTED"
-
+          # El script emite exactamente "Mode: dry-run" o "Mode: live".
           if [ "$HOM_DRY_RUN" = "true" ]; then
-            if grep -qi "actualiz" /tmp/homologacion_output.txt 2>/dev/null; then
-              echo "ERROR: dry_run=true pero el script reportó actualización de registros." >&2
-              exit 1
-            fi
+            EXPECTED_MODE="Mode: dry-run"
+          else
+            EXPECTED_MODE="Mode: live"
           fi
-          echo "Mode check OK"
+
+          if ! grep -qF "$EXPECTED_MODE" /tmp/homologacion_output.txt 2>/dev/null; then
+            echo "ERROR: modo esperado '$EXPECTED_MODE' no encontrado en la salida del script." >&2
+            echo "Primeras líneas de salida:" >&2
+            head -20 /tmp/homologacion_output.txt >&2
+            exit 1
+          fi
+          echo "Mode check OK: '$EXPECTED_MODE' confirmado."
 
       - name: Upload report
         if: always()
