@@ -1,0 +1,57 @@
+name: Especializaciones IDs Diagnóstico (Manual)
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "Especializaciones IDs Diagnóstico (Manual)" → Run workflow.
+#
+# Diagnóstico de SOLO LECTURA sobre la tabla especializaciones:
+#   a) Filas con id >= 140 (id, nombre, nivel, estado, modalidad).
+#   b) MAX(id) de la tabla.
+#   c) last_value e is_called de la secuencia de especializaciones.id.
+#   d) Si existe una fila con id=148 y cuál es.
+#
+# Ningún INSERT / UPDATE / DELETE / DDL se ejecuta.
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  diagnostics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run especializaciones diagnostics
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          python scripts/diag/especializaciones_ids.py 2>&1 | tee /tmp/especializaciones_diag.txt
+          REPORTED_MODE=$(grep -m1 "^Mode" /tmp/especializaciones_diag.txt)
+          if ! echo "$REPORTED_MODE" | grep -q "read-only"; then
+            echo "ERROR: modo esperado 'read-only' no encontrado en la salida." >&2
+            exit 1
+          fi
+          echo "Mode check OK: '$REPORTED_MODE'"
+
+      - name: Upload diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: especializaciones-diag-${{ github.run_id }}
+          path: /tmp/especializaciones_diag.txt
+          retention-days: 30
+          if-no-files-found: warn
