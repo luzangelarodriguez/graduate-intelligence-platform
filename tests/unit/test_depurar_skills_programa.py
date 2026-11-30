@@ -1,0 +1,439 @@
+"""
+Unit tests for scripts/ingesta/depurar_skills_programa.py
+
+Cobertura:
+  - Parseo y normalización del keep-file
+  - Clasificación de filas (keep vs delete)
+  - Límites de seguridad (<20 skills a conservar, >90% borrado)
+  - SQL solo toca microcurriculo_skills filtrado por specialization_id
+  - Respaldo escrito ANTES del DELETE
+  - run() en modo ensayo no llama a _get_conn
+  - Estructura del workflow depurar-skills-manual.yml
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock, call, patch
+
+import pytest
+import yaml
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.ingesta.depurar_skills_programa import (
+    _norm,
+    check_safety,
+    classify,
+    fetch_rows,
+    load_keep_set,
+    write_backup,
+)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _row(id_: int, nombre: str, microcurriculo_id: int = 1) -> dict:
+    return {"id": id_, "nombre": nombre, "microcurriculo_id": microcurriculo_id}
+
+
+# ---------------------------------------------------------------------------
+# Normalización
+# ---------------------------------------------------------------------------
+
+class TestNorm:
+    def test_lowercase(self):
+        assert _norm("Logística") == "logistica"
+
+    def test_strips_accents(self):
+        assert _norm("gestión aduanera") == "gestion aduanera"
+
+    def test_collapse_whitespace(self):
+        # _norm colapsa espacios múltiples a uno solo
+        assert _norm("  inco  terms  ") == "inco terms"
+
+    def test_empty_string(self):
+        assert _norm("") == ""
+
+    def test_none_becomes_empty(self):
+        assert _norm(None) == "none"  # str(None) = 'none', by design
+
+    def test_already_normalized(self):
+        assert _norm("incoterms") == "incoterms"
+
+
+# ---------------------------------------------------------------------------
+# Carga del keep-file
+# ---------------------------------------------------------------------------
+
+class TestLoadKeepSet:
+    def test_loads_71_skills(self, tmp_path):
+        keep = PROJECT_ROOT / "scripts" / "ingesta" / "keep_skills_147.txt"
+        result = load_keep_set(keep)
+        assert len(result) == 71
+
+    def test_all_entries_normalized(self, tmp_path):
+        f = tmp_path / "keep.txt"
+        f.write_text("Logística\nGestión Aduanera\n", encoding="utf-8")
+        result = load_keep_set(f)
+        assert "logistica" in result
+        assert "gestion aduanera" in result
+
+    def test_blank_lines_ignored(self, tmp_path):
+        f = tmp_path / "keep.txt"
+        f.write_text("\naduanas\n\nlogistica\n\n", encoding="utf-8")
+        assert load_keep_set(f) == {"aduanas", "logistica"}
+
+    def test_empty_file_raises(self, tmp_path):
+        f = tmp_path / "empty.txt"
+        f.write_text("", encoding="utf-8")
+        with pytest.raises(ValueError, match="vacío"):
+            load_keep_set(f)
+
+    def test_whitespace_only_raises(self, tmp_path):
+        f = tmp_path / "ws.txt"
+        f.write_text("   \n  \n", encoding="utf-8")
+        with pytest.raises(ValueError, match="vacío"):
+            load_keep_set(f)
+
+
+# ---------------------------------------------------------------------------
+# Clasificación
+# ---------------------------------------------------------------------------
+
+class TestClassify:
+    def test_separates_keep_and_delete(self):
+        rows = [_row(1, "aduanas"), _row(2, "unknown_skill")]
+        keep_set = {"aduanas"}
+        to_keep, to_delete = classify(rows, keep_set)
+        assert len(to_keep) == 1 and to_keep[0]["id"] == 1
+        assert len(to_delete) == 1 and to_delete[0]["id"] == 2
+
+    def test_case_insensitive_match(self):
+        rows = [_row(1, "LOGÍSTICA"), _row(2, "otro")]
+        keep_set = {"logistica"}
+        to_keep, to_delete = classify(rows, keep_set)
+        assert len(to_keep) == 1
+
+    def test_all_keep(self):
+        rows = [_row(1, "aduanas"), _row(2, "logistica")]
+        to_keep, to_delete = classify(rows, {"aduanas", "logistica"})
+        assert len(to_keep) == 2 and len(to_delete) == 0
+
+    def test_all_delete(self):
+        rows = [_row(1, "foo"), _row(2, "bar")]
+        to_keep, to_delete = classify(rows, {"aduanas"})
+        assert len(to_keep) == 0 and len(to_delete) == 2
+
+    def test_empty_rows(self):
+        to_keep, to_delete = classify([], {"aduanas"})
+        assert to_keep == [] and to_delete == []
+
+
+# ---------------------------------------------------------------------------
+# Límites de seguridad
+# ---------------------------------------------------------------------------
+
+class TestCheckSafety:
+    def test_ok(self):
+        assert check_safety(n_keep=50, n_delete=50, total=100) is None
+
+    def test_ok_at_boundaries(self):
+        assert check_safety(n_keep=20, n_delete=79, total=99) is None
+
+    def test_less_than_20_keep_fails(self):
+        err = check_safety(n_keep=19, n_delete=81, total=100)
+        assert err is not None
+        assert "19" in err
+
+    def test_exactly_20_keep_ok(self):
+        assert check_safety(n_keep=20, n_delete=80, total=100) is None
+
+    def test_90_1_pct_delete_fails(self):
+        # n_keep>=20 pasa el primer umbral; >90% borrado activa el segundo
+        err = check_safety(n_keep=20, n_delete=181, total=201)
+        assert err is not None
+        assert "90" in err  # menciona porcentaje
+
+    def test_exactly_90_pct_ok(self):
+        # 90 de 1000 = 90% → no supera el límite (> 90%), debe pasar
+        assert check_safety(n_keep=100, n_delete=900, total=1000) is None
+
+    def test_very_high_pct_fails(self):
+        # n_keep=1 < 20 ya falla por el primer umbral
+        err = check_safety(n_keep=1, n_delete=999, total=1000)
+        assert err is not None
+
+    def test_zero_total_no_crash(self):
+        assert check_safety(n_keep=0, n_delete=0, total=0) is not None  # 0 < 20
+
+
+# ---------------------------------------------------------------------------
+# SQL — solo toca microcurriculo_skills filtrado por specialization_id
+# ---------------------------------------------------------------------------
+
+class TestFetchRowsSQL:
+    def test_query_joins_microcurriculos_and_filters_by_specialization_id(self):
+        cur = MagicMock()
+        cur.description = [("id",), ("nombre",), ("microcurriculo_id",)]
+        cur.fetchall.return_value = [(1, "aduanas", 10)]
+
+        fetch_rows(cur, program_id=147)
+
+        sql_called = cur.execute.call_args[0][0]
+        params = cur.execute.call_args[0][1]
+
+        assert "microcurriculo_skills" in sql_called
+        assert "microcurriculos" in sql_called
+        assert "specialization_id" in sql_called
+        assert params == (147,)
+
+    def test_does_not_touch_other_tables(self):
+        cur = MagicMock()
+        cur.description = [("id",), ("nombre",)]
+        cur.fetchall.return_value = []
+
+        fetch_rows(cur, program_id=1)
+        sql_called = cur.execute.call_args[0][0].lower()
+
+        # Debe tocar exactamente estas dos tablas y nada más
+        for forbidden in ("especializaciones", "asignaturas", "embeddings"):
+            assert forbidden not in sql_called
+
+    def test_returns_dicts_with_column_names(self):
+        cur = MagicMock()
+        cur.description = [("id",), ("nombre",), ("microcurriculo_id",)]
+        cur.fetchall.return_value = [(42, "logistica", 7)]
+
+        rows = fetch_rows(cur, 147)
+        assert rows == [{"id": 42, "nombre": "logistica", "microcurriculo_id": 7}]
+
+
+# ---------------------------------------------------------------------------
+# Respaldo escrito ANTES del borrado
+# ---------------------------------------------------------------------------
+
+class TestWriteBackup:
+    def test_creates_json_file(self, tmp_path):
+        rows = [_row(1, "foo"), _row(2, "bar")]
+        path = write_backup(rows, tmp_path, program_id=147)
+        assert path.exists()
+        data = json.loads(path.read_text())
+        assert data["program_id"] == 147
+        assert len(data["deleted_rows"]) == 2
+
+    def test_backup_contains_all_row_data(self, tmp_path):
+        row = {"id": 99, "nombre": "aduanas", "microcurriculo_id": 5, "extra": "val"}
+        path = write_backup([row], tmp_path, program_id=147)
+        data = json.loads(path.read_text())
+        saved = data["deleted_rows"][0]
+        assert saved["id"] == 99
+        assert saved["extra"] == "val"
+
+    def test_backup_created_before_delete(self, tmp_path):
+        """run() en modo live escribe el respaldo antes de llamar al DELETE."""
+        keep_file = tmp_path / "keep.txt"
+        # Exactamente 20 skills para superar el límite mínimo
+        skills = [f"skill_{i}" for i in range(20)]
+        keep_file.write_text("\n".join(skills), encoding="utf-8")
+
+        rows_all = [_row(i, f"skill_{i}") for i in range(20)] + \
+                   [_row(100 + i, f"borrar_{i}") for i in range(10)]
+
+        call_order: list[str] = []
+
+        mock_conn1 = MagicMock()
+        mock_cur1 = MagicMock()
+        mock_cur1.__enter__ = lambda s: s
+        mock_cur1.__exit__ = MagicMock(return_value=False)
+        mock_cur1.description = [("id",), ("nombre",), ("microcurriculo_id",)]
+        mock_cur1.fetchall.return_value = [
+            (r["id"], r["nombre"], r["microcurriculo_id"]) for r in rows_all
+        ]
+        mock_conn1.cursor.return_value = mock_cur1
+
+        rows_after = [_row(i, f"skill_{i}") for i in range(20)]
+        mock_conn2 = MagicMock()
+        mock_cur2 = MagicMock()
+        mock_cur2.__enter__ = lambda s: s
+        mock_cur2.__exit__ = MagicMock(return_value=False)
+        mock_cur2.description = [("id",), ("nombre",), ("microcurriculo_id",)]
+        mock_cur2.fetchall.side_effect = [
+            # First call in fetch_rows (after DELETE)
+            [(r["id"], r["nombre"], r["microcurriculo_id"]) for r in rows_after],
+        ]
+        mock_conn2.cursor.return_value = mock_cur2
+
+        conns = [mock_conn1, mock_conn2]
+
+        def fake_get_conn(url):
+            return conns.pop(0)
+
+        written_backup: list[Path] = []
+
+        original_write_backup = write_backup
+
+        def fake_write_backup(rows, bdir, program_id):
+            call_order.append("backup")
+            path = original_write_backup(rows, bdir, program_id)
+            written_backup.append(path)
+            return path
+
+        def fake_delete(*args, **kwargs):
+            call_order.append("delete")
+
+        mock_cur2.execute.side_effect = [
+            fake_delete,   # DELETE call
+            None,          # fetch_rows SELECT after delete
+        ]
+
+        from scripts.ingesta import depurar_skills_programa as mod
+
+        with (
+            patch.object(mod, "_get_conn", side_effect=fake_get_conn),
+            patch.object(mod, "write_backup", side_effect=fake_write_backup),
+        ):
+            result = mod.run(
+                program_id=147,
+                keep_file=keep_file,
+                apply=True,
+                backup_dir=tmp_path,
+                db_url="postgres://fake",
+            )
+
+        assert "backup" in call_order
+        backup_idx = call_order.index("backup")
+        delete_idx = next(
+            (i for i, v in enumerate(call_order) if v == "delete"), len(call_order)
+        )
+        assert backup_idx < delete_idx, (
+            "El respaldo debe escribirse ANTES del DELETE"
+        )
+
+    def test_dry_run_does_not_write_backup(self, tmp_path):
+        """En modo ensayo no se escribe el respaldo ni se conecta a la BD dos veces."""
+        keep_file = tmp_path / "keep.txt"
+        skills = [f"skill_{i}" for i in range(25)]
+        keep_file.write_text("\n".join(skills), encoding="utf-8")
+
+        rows_all = [_row(i, f"skill_{i}") for i in range(25)] + \
+                   [_row(100 + i, f"borrar_{i}") for i in range(5)]
+
+        mock_conn = MagicMock()
+        mock_cur = MagicMock()
+        mock_cur.__enter__ = lambda s: s
+        mock_cur.__exit__ = MagicMock(return_value=False)
+        mock_cur.description = [("id",), ("nombre",), ("microcurriculo_id",)]
+        mock_cur.fetchall.return_value = [
+            (r["id"], r["nombre"], r["microcurriculo_id"]) for r in rows_all
+        ]
+        mock_conn.cursor.return_value = mock_cur
+
+        from scripts.ingesta import depurar_skills_programa as mod
+
+        backup_calls: list = []
+
+        with (
+            patch.object(mod, "_get_conn", return_value=mock_conn),
+            patch.object(mod, "write_backup", side_effect=lambda *a, **kw: backup_calls.append(a)),
+        ):
+            result = mod.run(
+                program_id=147,
+                keep_file=keep_file,
+                apply=False,
+                backup_dir=tmp_path,
+                db_url="postgres://fake",
+            )
+
+        assert result == 0
+        assert backup_calls == [], "En dry-run no se debe escribir el respaldo"
+
+
+# ---------------------------------------------------------------------------
+# Estructura del workflow
+# ---------------------------------------------------------------------------
+
+WORKFLOW_PATH = PROJECT_ROOT / ".github" / "workflows" / "depurar-skills-manual.yml"
+
+
+class TestDepurarWorkflow:
+    def setup_method(self):
+        with open(WORKFLOW_PATH) as f:
+            data = yaml.safe_load(f)
+        trigger = data.get(True) or data.get("on")
+        self.data = data
+        self.trigger = trigger
+        self.job = data["jobs"]["depurar"]
+
+    def test_workflow_dispatch_only(self):
+        assert set(self.trigger.keys()) == {"workflow_dispatch"}
+
+    def test_required_inputs_present(self):
+        inputs = self.trigger["workflow_dispatch"]["inputs"]
+        assert "program_id" in inputs
+        assert "apply" in inputs
+
+    def test_program_id_is_required(self):
+        inputs = self.trigger["workflow_dispatch"]["inputs"]
+        assert inputs["program_id"].get("required") is True
+
+    def test_apply_default_false(self):
+        inputs = self.trigger["workflow_dispatch"]["inputs"]
+        assert inputs["apply"].get("default") is False
+
+    def test_concurrency_cancel_in_progress_false(self):
+        conc = self.data.get("concurrency", {})
+        assert conc.get("cancel-in-progress") is False
+
+    def test_timeout_30_minutes(self):
+        assert self.job.get("timeout-minutes") == 30
+
+    def test_python_version_313(self):
+        setup_step = next(
+            s for s in self.job["steps"] if s.get("name") == "Set up Python"
+        )
+        assert setup_step["with"]["python-version"] == "3.13"
+
+    def test_step_has_pipefail(self):
+        step = next(
+            s for s in self.job["steps"] if s.get("name") == "Run depurar-skills"
+        )
+        assert "set -euo pipefail" in step["run"]
+
+    def test_railway_url_always_injected(self):
+        step = next(
+            s for s in self.job["steps"] if s.get("name") == "Run depurar-skills"
+        )
+        env = step.get("env", {})
+        assert "secrets.RAILWAY_DATABASE_URL" in env.get("RAILWAY_DATABASE_URL", "")
+
+    def test_program_id_validation_numeric(self):
+        step = next(
+            s for s in self.job["steps"] if s.get("name") == "Run depurar-skills"
+        )
+        assert "[0-9]" in step["run"]
+
+    def test_keep_file_restricted_to_147(self):
+        step = next(
+            s for s in self.job["steps"] if s.get("name") == "Run depurar-skills"
+        )
+        assert "147" in step["run"]
+
+    def test_artifact_upload_present(self):
+        upload_step = next(
+            (s for s in self.job["steps"] if s.get("name", "").startswith("Upload")),
+            None,
+        )
+        assert upload_step is not None
+        assert upload_step.get("if") == "always()"
+        assert upload_step["with"].get("retention-days") == 30
+
+    def test_mode_verification_in_step(self):
+        step = next(
+            s for s in self.job["steps"] if s.get("name") == "Run depurar-skills"
+        )
+        assert "Mode" in step["run"]

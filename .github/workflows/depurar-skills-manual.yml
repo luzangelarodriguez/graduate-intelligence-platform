@@ -1,0 +1,111 @@
+name: Depurar Skills Programa (Manual)
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "Depurar Skills Programa (Manual)" → Run workflow.
+# apply=false por defecto: una corrida accidental solo imprime el ensayo.
+#
+# IMPORTANTE: solo hay keep-file para program_id=147. Cualquier otro id falla.
+# La protección contra escrituras accidentales la da apply=false en el script.
+
+on:
+  workflow_dispatch:
+    inputs:
+      program_id:
+        description: "especializacion_id del programa (solo '147' está soportado)"
+        required: true
+        type: string
+      apply:
+        description: "Aplicar borrado real (default FALSE = ensayo)"
+        required: false
+        default: false
+        type: boolean
+
+# Una sola corrida a la vez por programa; una nueva espera a que termine la anterior.
+# cancel-in-progress: false para no interrumpir un borrado activo.
+concurrency:
+  group: depurar-skills-${{ github.event.inputs.program_id }}
+  cancel-in-progress: false
+
+jobs:
+  depurar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUNBUFFERED: "1"
+      DS_PROGRAM_ID: ${{ github.event.inputs.program_id }}
+      DS_APPLY:      ${{ github.event.inputs.apply }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run depurar-skills
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+
+          # Validar program_id: debe ser entero positivo.
+          if ! [[ "$DS_PROGRAM_ID" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: program_id debe ser un número entero positivo (recibido: '$DS_PROGRAM_ID')" >&2
+            exit 1
+          fi
+
+          # Solo hay keep-file para program_id=147.
+          KEEP_FILE="scripts/ingesta/keep_skills_147.txt"
+          if [ "$DS_PROGRAM_ID" != "147" ]; then
+            echo "ERROR: solo program_id=147 tiene keep-file en este repositorio." \
+                 "Recibido: '$DS_PROGRAM_ID'" >&2
+            exit 1
+          fi
+
+          # Construir argumentos.
+          ARGS=(--program-id "$DS_PROGRAM_ID" --keep-file "$KEEP_FILE" --backup-dir outputs/)
+          [ "$DS_APPLY" = "true" ] && ARGS+=(--apply)
+
+          echo "=== Depurar Skills config ==="
+          echo "  program_id : $DS_PROGRAM_ID"
+          echo "  apply      : $DS_APPLY"
+          echo "  keep_file  : $KEEP_FILE"
+          echo "============================="
+
+          python scripts/ingesta/depurar_skills_programa.py "${ARGS[@]}" \
+            | tee /tmp/depurar_output.txt
+
+          # Verificar que el modo reportado sea coherente con DS_APPLY.
+          REPORTED_MODE=$(grep -m1 "^Mode" /tmp/depurar_output.txt)
+          echo "Reported: $REPORTED_MODE"
+          if [ "$DS_APPLY" = "false" ]; then
+            if echo "$REPORTED_MODE" | grep -q "live"; then
+              echo "ERROR: apply=false pero el script reportó modo live." >&2
+              exit 1
+            fi
+          else
+            if ! echo "$REPORTED_MODE" | grep -q "live"; then
+              echo "ERROR: apply=true pero el script no reportó modo live." >&2
+              exit 1
+            fi
+          fi
+          echo "Mode check OK: $REPORTED_MODE"
+
+      - name: Upload report and backup
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: depurar-skills-${{ github.event.inputs.program_id }}-${{ github.run_id }}
+          path: |
+            /tmp/depurar_output.txt
+            outputs/depurar_skills_${{ github.event.inputs.program_id }}_*.json
+          retention-days: 30
+          if-no-files-found: warn
