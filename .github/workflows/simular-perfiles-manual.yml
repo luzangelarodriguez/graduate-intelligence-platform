@@ -1,0 +1,57 @@
+name: Simular Perfiles 035 (Manual)
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "Simular Perfiles 035 (Manual)" → Run workflow.
+#
+# Diagnóstico de SOLO LECTURA — evaluación de los patrones de la migración 035:
+#   1) Por perfil: cuántas vacantes activas coinciden y 5 títulos de ejemplo.
+#   2) Lista de coincidencias cuyo título NO pertenece al dominio education
+#      (posibles falsos positivos inter-dominio).
+#
+# Parsea patrones directamente del SQL de la migración 035.
+# Ningún INSERT / UPDATE / DELETE / DDL se ejecuta.
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  simular:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run pattern simulation
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          python scripts/diag/simular_perfiles_035.py 2>&1 | tee /tmp/simular_perfiles_035.txt
+          REPORTED_MODE=$(grep -m1 "^Mode" /tmp/simular_perfiles_035.txt)
+          if ! echo "$REPORTED_MODE" | grep -q "read-only"; then
+            echo "ERROR: modo esperado 'read-only' no encontrado en la salida." >&2
+            exit 1
+          fi
+          echo "Mode check OK: '$REPORTED_MODE'"
+
+      - name: Upload simulation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simular-perfiles-035-${{ github.run_id }}
+          path: /tmp/simular_perfiles_035.txt
+          retention-days: 30
+          if-no-files-found: warn

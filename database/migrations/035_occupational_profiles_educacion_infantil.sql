@@ -171,7 +171,7 @@ FROM public.occupational_profiles WHERE nombre = 'Docente o Mentor de Inclusión
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%inclusion%diversidad%', 0.880
+SELECT id, '%inclusion%diversidad%escolar%', 0.880
 FROM public.occupational_profiles WHERE nombre = 'Docente o Mentor de Inclusión'
 ON CONFLICT (patron) DO NOTHING;
 
@@ -230,9 +230,15 @@ SELECT id, '%director%colegio%', 0.920
 FROM public.occupational_profiles WHERE nombre = 'Director o Rector de Jardín o Colegio'
 ON CONFLICT (patron) DO NOTHING;
 
--- broad fallback for the gender-neutral "Rector@" title form
+-- word-boundary fallbacks for "Rector@" and similar: avoids matching "director"
+-- which ends in "rector" but would be caught by %rector%.
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%rector%', 0.800
+SELECT id, 'rector%', 0.800
+FROM public.occupational_profiles WHERE nombre = 'Director o Rector de Jardín o Colegio'
+ON CONFLICT (patron) DO NOTHING;
+
+INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
+SELECT id, '% rector%', 0.800
 FROM public.occupational_profiles WHERE nombre = 'Director o Rector de Jardín o Colegio'
 ON CONFLICT (patron) DO NOTHING;
 

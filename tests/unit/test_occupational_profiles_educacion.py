@@ -152,7 +152,7 @@ CATALOG_035: list[Pattern] = [
     Pattern("Docente o Mentor de Inclusión",            "%auxiliar%pedagogic%inclusion%",   0.940),
     Pattern("Docente o Mentor de Inclusión",            "%mentor%inclusion%",               0.930),
     Pattern("Docente o Mentor de Inclusión",            "%docente%inclusion%",              0.920),
-    Pattern("Docente o Mentor de Inclusión",            "%inclusion%diversidad%",           0.880),
+    Pattern("Docente o Mentor de Inclusión",            "%inclusion%diversidad%escolar%",   0.880),
     # Coordinador de Preescolar
     Pattern("Coordinador de Preescolar",                "%coordinador%preescolar%",         0.950),
     Pattern("Coordinador de Preescolar",                "%coordinador%jardin%",             0.930),
@@ -167,7 +167,8 @@ CATALOG_035: list[Pattern] = [
     Pattern("Director o Rector de Jardín o Colegio",   "%rector%colegio%",                 0.940),
     Pattern("Director o Rector de Jardín o Colegio",   "%director%jardin%",                0.930),
     Pattern("Director o Rector de Jardín o Colegio",   "%director%colegio%",               0.920),
-    Pattern("Director o Rector de Jardín o Colegio",   "%rector%",                         0.800),
+    Pattern("Director o Rector de Jardín o Colegio",   "rector%",                          0.800),
+    Pattern("Director o Rector de Jardín o Colegio",   "% rector%",                        0.800),
     # Psicólogo/Orientador Escolar
     Pattern("Psicólogo/Orientador Escolar",             "%psicologo%orientador%",           0.950),
     Pattern("Psicólogo/Orientador Escolar",             "%orientador%escolar%",             0.930),
@@ -230,11 +231,6 @@ class TestNuevosPerfiles035:
         result = _best_match("Rector del colegio", CATALOG_ALL)
         assert result == "Director o Rector de Jardín o Colegio"
 
-    def test_rector_at_symbol(self):
-        # "Rector@" uses the broad %rector% (0.800) fallback pattern
-        result = _best_match("Rector@", CATALOG_ALL)
-        assert result == "Director o Rector de Jardín o Colegio"
-
     def test_psicologo_orientador_educativo(self):
         # %psicologo%orientador% (0.950) matches even without "escolar"
         result = _best_match("psicologo orientador educativo", CATALOG_ALL)
@@ -263,6 +259,43 @@ class TestNuevosPerfiles035:
     def test_maestro_preescolar(self):
         result = _best_match("Maestro de Preescolar", CATALOG_ALL)
         assert result == "Docente de Preescolar"
+
+    # ── Positive: rector bare forms ──────────────────────────────────────────
+
+    def test_rector_at_symbol(self):
+        # "Rector@" starts with "rector" → rector% (0.800) → Director o Rector
+        result = _best_match("Rector@", CATALOG_ALL)
+        assert result == "Director o Rector de Jardín o Colegio"
+
+    def test_rector_bare(self):
+        # "Rector" starts with "rector" → rector% (0.800) → Director o Rector
+        result = _best_match("Rector", CATALOG_ALL)
+        assert result == "Director o Rector de Jardín o Colegio"
+
+    # ── Negative: must NOT match any 035 pattern ─────────────────────────────
+
+    def test_director_de_ventas_no_match(self):
+        # "director" ends in "rector" but rector% and % rector% don't match it
+        result = _best_match("Director de Ventas", CATALOG_035)
+        assert result is None, f"False positive: {result!r}"
+
+    def test_director_de_marketing_no_match(self):
+        result = _best_match("Director de Marketing", CATALOG_035)
+        assert result is None, f"False positive: {result!r}"
+
+    def test_director_de_tecnologia_no_match(self):
+        result = _best_match("Director de Tecnologia", CATALOG_035)
+        assert result is None, f"False positive: {result!r}"
+
+    def test_corrector_de_estilo_no_match(self):
+        # "corrector" contains "rector" but doesn't start with it nor has " rector"
+        result = _best_match("Corrector de estilo", CATALOG_035)
+        assert result is None, f"False positive: {result!r}"
+
+    def test_analista_inclusion_diversidad_no_match(self):
+        # %inclusion%diversidad%escolar% now requires "escolar" too
+        result = _best_match("Analista de Inclusion y Diversidad", CATALOG_035)
+        assert result is None, f"False positive: {result!r}"
 
 
 # ---------------------------------------------------------------------------
