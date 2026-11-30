@@ -13,8 +13,10 @@ Modos:
                          verifica conteo ANTES del commit → commit o rollback.
 
 Protecciones:
-  - Idempotente: omite filas cuya tupla (microcurriculo_id, skill_normalized,
-    tipo_skill) ya existe.
+  - Idempotente: omite skills cuya skill_normalized ya existe en el
+    microcurrículo destino con cualquier tipo_skill (evita duplicar una
+    skill presente con otro tipo).  El INSERT usa siempre tipo_skill='dominio'
+    y respeta la restricción única (microcurriculo_id, skill_normalized, tipo_skill).
   - Aborta si program_id no existe en especializaciones.
   - Aborta si la asignatura mapeada no existe en microcurriculos para ese programa.
   - Aborta si no se encuentra el archivo de skills.
@@ -196,15 +198,15 @@ def _resolve_microcurriculo_id(cur, program_id: int, asignatura_name: str) -> in
     return max(r["id"] for r in matches)
 
 
-def _already_exists(cur, microcurriculo_id: int, skill_norm: str, tipo: str) -> bool:
+def _already_exists(cur, microcurriculo_id: int, skill_norm: str) -> bool:
+    """True if skill_norm exists in this microcurriculo with ANY tipo_skill."""
     cur.execute(
         """
         SELECT 1 FROM microcurriculo_skills
         WHERE microcurriculo_id = %s
           AND skill_normalized   = %s
-          AND tipo_skill         = %s
         """,
-        (microcurriculo_id, skill_norm, tipo),
+        (microcurriculo_id, skill_norm),
     )
     return cur.fetchone() is not None
 
@@ -283,26 +285,25 @@ def run(
                     continue
                 asig_name = _ASIGNATURA_MAP[skill_norm]
                 mc_id = asig_to_mc_id[asig_name]
-                tipo = origen  # 'curriculo' or 'perfil_egreso'
 
-                if _already_exists(cur, mc_id, skill_norm, tipo):
+                if _already_exists(cur, mc_id, skill_norm):
                     to_skip.append({
                         "skill": skill_raw,
                         "skill_normalized": skill_norm,
-                        "tipo_skill": tipo,
+                        "tipo_skill": "dominio",
                         "asignatura": asig_name,
                         "microcurriculo_id": mc_id,
-                        "origen": origen,
+                        "lineage": {"origen": origen},
                         "estado": "ya_existe",
                     })
                 else:
                     to_insert.append({
                         "skill": skill_raw,
                         "skill_normalized": skill_norm,
-                        "tipo_skill": tipo,
+                        "tipo_skill": "dominio",
                         "asignatura": asig_name,
                         "microcurriculo_id": mc_id,
-                        "origen": origen,
+                        "lineage": {"origen": origen},
                         "estado": "a_insertar",
                     })
 
@@ -330,10 +331,12 @@ def run(
 
     print("\n  Detalle:")
     for row in to_insert:
-        print(f"    [+] {row['skill']!r:<40}  origen={row['origen']!r:<15}"
+        origen = row["lineage"]["origen"]
+        print(f"    [+] {row['skill']!r:<40}  origen={origen!r:<15}"
               f"  → asignatura={row['asignatura']!r}  mc_id={row['microcurriculo_id']}")
     for row in to_skip:
-        print(f"    [=] {row['skill']!r:<40}  ya existe (tipo={row['tipo_skill']!r})")
+        origen = row["lineage"]["origen"]
+        print(f"    [=] {row['skill']!r:<40}  ya existe  origen={origen!r}")
 
     if errors:
         if apply:
@@ -390,10 +393,10 @@ def run(
                         row["skill"],
                         row["skill_normalized"],
                         "education",
-                        row["tipo_skill"],
+                        "dominio",
                         0.9,
                         f"agregar_skills_{program_id}.txt",
-                        json.dumps({"origen": row["origen"]}),
+                        json.dumps(row["lineage"]),
                     ),
                 )
                 n_inserted += 1
