@@ -1,0 +1,273 @@
+"""
+Depura microcurriculo_skills de un programa eliminando las skills
+que no están en la lista de conservación aprobada.
+
+Solo opera sobre microcurriculo_skills cuyo microcurriculo tiene
+specialization_id = --program-id. Nunca toca otras tablas ni otros programas.
+
+Modos:
+  Ensayo  (sin --apply): imprime qué se borraría, no escribe nada.
+  Live    (--apply)    : escribe respaldo JSON → DELETE en transacción → verifica conteo.
+
+Protecciones:
+  - Aborta si keep-set < 20 skills.
+  - Aborta si se borraría > 90 % de las filas.
+  - Respaldo escrito ANTES del borrado; DELETE en la misma transacción.
+  - Sin confirmación interactiva (la protección es el workflow y el respaldo).
+
+Uso:
+  python scripts/ingesta/depurar_skills_programa.py \\
+      --program-id 147 \\
+      --keep-file scripts/ingesta/keep_skills_147.txt
+
+  python scripts/ingesta/depurar_skills_programa.py \\
+      --program-id 147 \\
+      --keep-file scripts/ingesta/keep_skills_147.txt \\
+      --apply
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import getpass
+import json
+import os
+import re
+import sys
+import unicodedata
+from pathlib import Path
+from typing import Any
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+# ---------------------------------------------------------------------------
+# Normalización — mismo algoritmo que ingest_microcurriculos.py
+# ---------------------------------------------------------------------------
+
+def _norm(text: Any) -> str:
+    """Lowercase, strip combining diacritics, collapse whitespace."""
+    nfkd = unicodedata.normalize("NFKD", str(text).lower())
+    return re.sub(
+        r"\s+", " ", "".join(c for c in nfkd if not unicodedata.combining(c))
+    ).strip()
+
+
+# ---------------------------------------------------------------------------
+# Keep-file
+# ---------------------------------------------------------------------------
+
+def load_keep_set(keep_file: Path) -> set[str]:
+    """Return normalized set of skill names to keep."""
+    text = keep_file.read_text(encoding="utf-8")
+    result = {_norm(line) for line in text.splitlines() if line.strip()}
+    if not result:
+        raise ValueError(f"keep-file vacío: {keep_file}")
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Base de datos
+# ---------------------------------------------------------------------------
+
+def _get_conn(db_url: str):
+    import psycopg2
+    return psycopg2.connect(db_url)
+
+
+def fetch_rows(cur, program_id: int) -> list[dict]:
+    """Fetch all microcurriculo_skills for the given program (read-only query)."""
+    cur.execute(
+        """
+        SELECT ms.*
+        FROM microcurriculo_skills ms
+        JOIN microcurriculos mc ON ms.microcurriculo_id = mc.id
+        WHERE mc.specialization_id = %s
+        """,
+        (program_id,),
+    )
+    cols = [desc[0] for desc in cur.description]
+    return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+# ---------------------------------------------------------------------------
+# Clasificación
+# ---------------------------------------------------------------------------
+
+def classify(rows: list[dict], keep_set: set[str]) -> tuple[list[dict], list[dict]]:
+    """Return (to_keep, to_delete) based on normalised 'nombre' column."""
+    to_keep: list[dict] = []
+    to_delete: list[dict] = []
+    for row in rows:
+        nombre_norm = _norm(row.get("nombre") or "")
+        (to_keep if nombre_norm in keep_set else to_delete).append(row)
+    return to_keep, to_delete
+
+
+# ---------------------------------------------------------------------------
+# Respaldo
+# ---------------------------------------------------------------------------
+
+def write_backup(rows_to_delete: list[dict], backup_dir: Path, program_id: int) -> Path:
+    """Write JSON backup of rows that will be deleted. Called BEFORE any DELETE."""
+    ts = datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+    path = backup_dir / f"depurar_skills_{program_id}_{ts}.json"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "timestamp": ts,
+        "program_id": program_id,
+        "deleted_rows": rows_to_delete,
+    }
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2, default=str)
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Verificaciones de seguridad
+# ---------------------------------------------------------------------------
+
+def check_safety(n_keep: int, n_delete: int, total: int) -> str | None:
+    """Return error message if safety thresholds are violated, else None."""
+    if n_keep < 20:
+        return f"solo {n_keep} filas a conservar (mínimo 20)"
+    if total > 0 and n_delete / total > 0.90:
+        pct = n_delete / total * 100
+        return f"se borraría el {pct:.1f}% de las filas (máximo 90%)"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Orquestación principal (testeable sin argparse)
+# ---------------------------------------------------------------------------
+
+def run(
+    *,
+    program_id: int,
+    keep_file: Path,
+    apply: bool,
+    backup_dir: Path,
+    db_url: str,
+) -> int:
+    keep_set = load_keep_set(keep_file)
+
+    conn = _get_conn(db_url)
+    try:
+        with conn.cursor() as cur:
+            rows = fetch_rows(cur, program_id)
+    finally:
+        conn.close()
+
+    if not rows:
+        print(f"WARNING: No se encontraron filas para program_id={program_id}.")
+        mode = "live" if apply else "dry-run"
+        print(f"Mode: {mode}")
+        return 0
+
+    to_keep, to_delete = classify(rows, keep_set)
+    total = len(rows)
+    n_keep = len(to_keep)
+    n_delete = len(to_delete)
+    pct_delete = n_delete / total * 100 if total else 0.0
+
+    keep_names_norm = {_norm(r.get("nombre") or "") for r in to_keep}
+    missing_from_program = sorted(keep_set - keep_names_norm)
+    distinct_delete = len({_norm(r.get("nombre") or "") for r in to_delete})
+    distinct_keep = len(keep_names_norm)
+
+    # Protección antes de cualquier escritura
+    safety_error = check_safety(n_keep, n_delete, total)
+    if safety_error:
+        print(f"ERROR: {safety_error}. Abortando.", file=sys.stderr)
+        return 1
+
+    mode = "live" if apply else "dry-run"
+    print(f"Mode: {mode}")
+    print(f"Program ID       : {program_id}")
+    print(f"Total filas      : {total}")
+    print(f"A conservar      : {n_keep}  ({distinct_keep} skills distintas)")
+    print(f"A borrar         : {n_delete}  ({distinct_delete} skills distintas)")
+    print(f"% borrado        : {pct_delete:.1f}%")
+
+    if missing_from_program:
+        print(
+            f"\nAVISO — {len(missing_from_program)} skill(s) del keep-file "
+            f"no existen en el programa (se ignorarán):"
+        )
+        for s in missing_from_program:
+            print(f"  - {s}")
+
+    if not apply:
+        return 0
+
+    # --- Live: respaldo → DELETE → verificación (en una sola conexión/transacción) ---
+    backup_path = write_backup(to_delete, backup_dir, program_id)
+    print(f"\nRespaldo escrito : {backup_path}")
+
+    ids_to_delete = [r["id"] for r in to_delete]
+    conn = _get_conn(db_url)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM microcurriculo_skills WHERE id = ANY(%s)",
+                (ids_to_delete,),
+            )
+            conn.commit()
+
+            rows_after = fetch_rows(cur, program_id)
+            n_after = len(rows_after)
+
+        print(f"Borradas         : {n_delete} filas")
+        print(f"Filas restantes  : {n_after}")
+
+        if n_after != n_keep:
+            print(
+                f"ERROR: conteo esperado {n_keep}, encontrado {n_after}.",
+                file=sys.stderr,
+            )
+            return 1
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Depura microcurriculo_skills de un programa según lista aprobada.",
+    )
+    parser.add_argument("--program-id", type=int, required=True,
+                        help="especializacion_id del programa.")
+    parser.add_argument("--keep-file", type=Path, required=True,
+                        help="Archivo .txt con una skill normalizada por línea.")
+    parser.add_argument("--apply", action="store_true", default=False,
+                        help="Aplica el borrado (default: ensayo).")
+    parser.add_argument("--backup-dir", type=Path, default=Path("outputs"),
+                        help="Directorio para el respaldo JSON (default: outputs/).")
+    args = parser.parse_args(argv)
+
+    db_url = os.environ.get("RAILWAY_DATABASE_URL") or getpass.getpass(
+        "  RAILWAY_DATABASE_URL (postgres://...): "
+    )
+    if not db_url:
+        sys.exit("ERROR: RAILWAY_DATABASE_URL vacío.")
+
+    sys.exit(
+        run(
+            program_id=args.program_id,
+            keep_file=args.keep_file,
+            apply=args.apply,
+            backup_dir=args.backup_dir,
+            db_url=db_url,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()
