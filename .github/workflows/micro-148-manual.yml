@@ -1,0 +1,99 @@
+name: Microcurrículos 148 - Educación Infantil (Manual)
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "Microcurrículos 148 - Educación Infantil (Manual)" → Run workflow.
+#
+# Modos seguros:
+#   dry_run=true  (default): parsea y muestra preview; no escribe nada.
+#   dry_run=false           : aplica INSERT con --apply CARGAR; sube backup JSON.
+#
+# Requisito previo: colocar archivos del programa 148 en
+#   storage/test_microcurriculos/<carpeta-educacion-infantil>/
+# antes de lanzar con dry_run=false.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry-run: parsea y muestra preview sin escribir en BD (default TRUE)"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: micro-148-manual
+  cancel-in-progress: false
+
+jobs:
+  cargar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUNBUFFERED: "1"
+      MICRO_DRY_RUN: ${{ github.event.inputs.dry_run }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run microcurrículos 148
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+
+          ARGS=()
+          if [ "$MICRO_DRY_RUN" = "true" ]; then
+            : # dry-run is the default; no extra flag needed
+          else
+            ARGS+=(--apply CARGAR)
+            ARGS+=(--backup-out /tmp/micro_148_backup.json)
+          fi
+
+          echo "=== Microcurrículos 148 config ==="
+          echo "  dry_run : $MICRO_DRY_RUN"
+          echo "=================================="
+
+          python scripts/ingesta/cargar_microcurriculos_148.py "${ARGS[@]}" \
+            2>&1 | tee /tmp/micro_148_output.txt
+
+          # Verificación estricta del modo reportado.
+          if [ "$MICRO_DRY_RUN" = "true" ]; then
+            EXPECTED_MODE="Mode: dry-run"
+          else
+            EXPECTED_MODE="Mode: live"
+          fi
+
+          if ! grep -qF "$EXPECTED_MODE" /tmp/micro_148_output.txt 2>/dev/null; then
+            echo "ERROR: modo esperado '$EXPECTED_MODE' no encontrado en la salida." >&2
+            head -30 /tmp/micro_148_output.txt >&2
+            exit 1
+          fi
+          echo "Mode check OK: '$EXPECTED_MODE' confirmado."
+
+      - name: Upload output log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: micro-148-output-${{ github.run_id }}
+          path: /tmp/micro_148_output.txt
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Upload backup JSON
+        if: ${{ github.event.inputs.dry_run == 'false' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: micro-148-backup-${{ github.run_id }}
+          path: /tmp/micro_148_backup.json
+          retention-days: 90
+          if-no-files-found: warn

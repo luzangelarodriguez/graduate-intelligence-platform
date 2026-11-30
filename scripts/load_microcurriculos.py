@@ -53,6 +53,10 @@ DOMAIN_MAP: dict[str, str] = {
     "mercadeo digital": "marketing_commercial",
     "mercadeo y publicidad": "marketing_commercial",
     "derecho": "law",
+    "educacion infantil": "education",
+    "licenciatura en educacion": "education",
+    "primera infancia": "education",
+    "preescolar": "education",
     "educacion": "education",
     "ambiental": "health",
     "salud": "health",
@@ -1075,6 +1079,9 @@ _EXPLICIT_ESP_MAP: dict[str, int] = {
     # marketing y publicidad".
     "ingenieria informatica": 109,
     "especializacion en pregrado": 109,
+    # Licenciatura en Educación Infantil (UNIR) → id=148
+    "licenciatura en educacion infantil": 148,
+    "educacion infantil unir": 148,
     # Pregrado en Marketing y Publicidad — ID assigned after --execute; leave as None
     # so fuzzy matching finds the real row in especializaciones.
     # "marketing y publicidad": <ID_REAL>,  ← fill after insert
