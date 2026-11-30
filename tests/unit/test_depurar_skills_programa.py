@@ -483,11 +483,11 @@ class TestDepurarWorkflow:
         )
         assert "[0-9]" in step["run"]
 
-    def test_keep_file_restricted_to_147(self):
-        step = next(
-            s for s in self.job["steps"] if s.get("name") == "Run depurar-skills"
-        )
-        assert "147" in step["run"]
+    def test_keep_file_input_present(self):
+        """Workflow must accept an optional keep_file input (generalised from 147-only)."""
+        inputs = self.trigger["workflow_dispatch"]["inputs"]
+        assert "keep_file" in inputs
+        assert inputs["keep_file"].get("required") is not True  # optional
 
     def test_artifact_upload_present(self):
         upload_step = next(
@@ -503,6 +503,63 @@ class TestDepurarWorkflow:
             s for s in self.job["steps"] if s.get("name") == "Run depurar-skills"
         )
         assert "Mode" in step["run"]
+
+
+# ---------------------------------------------------------------------------
+# --keep-file arg: auto-detección y explícito
+# ---------------------------------------------------------------------------
+
+class TestKeepFileArg:
+    """Tests for the --keep-file argument and auto-detection logic."""
+
+    SCRIPT = str(PROJECT_ROOT / "scripts" / "ingesta" / "depurar_skills_programa.py")
+
+    def test_keep_file_arg_accepted(self):
+        """--help must list --keep-file."""
+        import subprocess
+        result = subprocess.run(
+            [sys.executable, self.SCRIPT, "--help"],
+            capture_output=True, text=True,
+        )
+        assert result.returncode == 0
+        assert "--keep-file" in result.stdout
+
+    def test_keep_file_missing_exits_1(self):
+        """When keep_skills_<id>.txt does not exist and no --keep-file, exit 1."""
+        from scripts.ingesta.depurar_skills_programa import _resolve_keep_file
+        with pytest.raises(SystemExit) as cm:
+            _resolve_keep_file(program_id=9999, explicit=None)
+        assert cm.value.code == 1
+
+    def test_keep_file_auto_detection(self):
+        """Auto-detection resolves to keep_skills_147.txt for program_id=147."""
+        from scripts.ingesta.depurar_skills_programa import _resolve_keep_file
+        result = _resolve_keep_file(program_id=147, explicit=None)
+        assert result.name == "keep_skills_147.txt"
+        assert result.exists()
+
+    def test_keep_file_explicit_path(self, tmp_path):
+        """Explicit --keep-file path is accepted and loaded correctly in dry-run."""
+        import tempfile
+        keep_path = tmp_path / "custom_keep.txt"
+        keep_path.write_text(
+            "\n".join(f"skill_{i}" for i in range(25)), encoding="utf-8"
+        )
+
+        from scripts.ingesta import depurar_skills_programa as mod
+        from tests.unit.test_depurar_skills_programa import _make_mock_conn
+
+        rows_all = [{"id": i, "skill_normalized": f"skill_{i}", "microcurriculo_id": 1} for i in range(25)]
+        conn1, _ = _make_mock_conn(rows_all)
+
+        with patch.object(mod, "connect", side_effect=[conn1]):
+            result = mod.run(
+                program_id=148,
+                keep_file=keep_path,
+                apply=False,
+                backup_dir=tmp_path,
+            )
+        assert result == 0
 
 
 # ---------------------------------------------------------------------------
