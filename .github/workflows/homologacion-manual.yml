@@ -110,7 +110,7 @@ jobs:
           echo "==========================="
 
           python scripts/run_job_homologation.py "${ARGS[@]}" \
-            | tee /tmp/homologacion_output.txt
+            2>&1 | tee /tmp/homologacion_output.txt
 
           # Verificar coherencia del modo reportado.
           # El script emite exactamente "Mode: dry-run" o "Mode: live".
