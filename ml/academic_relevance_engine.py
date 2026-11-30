@@ -588,6 +588,29 @@ SKILLS_LOOKUP: List[str] = [
     "excel avanzado", "tablas dinamicas", "pivot",
     "presentaciones ejecutivas", "storytelling con datos",
     "sql avanzado", "pl/sql", "t-sql",
+    # --- Negocios Internacionales / Comercio Exterior ---
+    # Solo nombres canónicos del programa. Las variantes ES/EN se resuelven
+    # vía SKILL_ALIASES → siempre retornan el canónico, nunca la variante.
+    "aduanas", "gestion aduanera",
+    "regimen de importacion",
+    "arancel",
+    "incoterms",
+    "comercio internacional",
+    "compraventa internacional",
+    "negociacion internacional",
+    "gestion comercial internacional",
+    "logistica",
+    "documentacion de transporte",
+    "modos de transporte",
+    "cadena de abastecimiento",
+    "estrategias de internacionalizacion",
+    "tipo de cambio",
+    "mercado de divisas",
+    "ingles de negocios",
+    "powerbi",
+    "operaciones portuarias",
+    "administracion portuaria",
+    "estructura logistica",
 ]
 
 # Single-character and noise tokens that must never be treated as skills.
@@ -596,6 +619,67 @@ SKILLS_EXCLUDE: frozenset = frozenset({
     "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
     "go", "no", "de", "en", "el", "la", "un", "se",
 })
+
+# Alias map: variante en texto de vacante → nombre canónico del programa.
+# Evita inflar el vector de skills con sub-términos y garantiza intersección
+# exacta con las skills del programa. Las variantes nunca se devuelven:
+# extract_skills_by_lookup agrega SOLO el canónico.
+#
+# Notas de falsos positivos:
+#  · "importacion" puede aparecer en "reimportacion" (substring, 14 chars):
+#    aceptable en contexto de vacantes de comercio exterior.
+#  · fob/cif/exw/dap/bl/awb/comex (≤5 chars) están protegidos por
+#    _SHORT_ALIAS_TERMS (límite de palabra), igual que _SHORT_TERMS.
+SKILL_ALIASES: Dict[str, str] = {
+    # aduanas
+    "aduana":             "aduanas",
+    "aduanero":           "aduanas",
+    "agente de aduanas":  "aduanas",
+    "dian aduanas":       "aduanas",
+    # regimen de importacion
+    "importacion":          "regimen de importacion",
+    "importaciones":        "regimen de importacion",
+    "nacionalizacion":      "regimen de importacion",
+    # arancel
+    "arancelaria":          "arancel",
+    "partida arancelaria":  "arancel",
+    "posicion arancelaria": "arancel",
+    # incoterms — fob/cif/exw/dap son ≤5 chars → protegidos por límite de palabra
+    "incoterm": "incoterms",
+    "fob":      "incoterms",
+    "cif":      "incoterms",
+    "exw":      "incoterms",
+    "dap":      "incoterms",
+    # comercio internacional — comex es ≤5 chars → protegido
+    "comercio exterior":   "comercio internacional",
+    "comex":               "comercio internacional",
+    "foreign trade":       "comercio internacional",
+    "international trade": "comercio internacional",
+    # logistica
+    "logistica internacional": "logistica",
+    "operacion logistica":     "logistica",
+    # documentacion de transporte — bl/awb son ≤5 chars → protegidos
+    "bl":                  "documentacion de transporte",
+    "bill of lading":      "documentacion de transporte",
+    "awb":                 "documentacion de transporte",
+    "guia aerea":          "documentacion de transporte",
+    "manifiesto de carga": "documentacion de transporte",
+    # modos de transporte
+    "carga maritima":        "modos de transporte",
+    "carga aerea":           "modos de transporte",
+    "transporte multimodal": "modos de transporte",
+    # cadena de abastecimiento
+    "supply chain":   "cadena de abastecimiento",
+    "abastecimiento": "cadena de abastecimiento",
+    # tipo de cambio
+    "divisas":           "tipo de cambio",
+    "control cambiario": "tipo de cambio",
+    # ingles de negocios
+    "business english": "ingles de negocios",
+    "ingles intermedio": "ingles de negocios",
+    "ingles avanzado":   "ingles de negocios",
+    "ingles bilingue":   "ingles de negocios",
+}
 
 # Pre-normalise the lookup list once at import time; skip excluded tokens.
 _SKILLS_LOOKUP_NORM: List[str] = [
@@ -612,13 +696,29 @@ _SHORT_TERMS: Dict[str, re.Pattern] = {
     if len(term) <= 5
 }
 
+# Pre-normalise SKILL_ALIASES once at import time.
+_SKILL_ALIASES_NORM: Dict[str, str] = {
+    _normalize(v): _normalize(c)
+    for v, c in SKILL_ALIASES.items()
+    if _normalize(v) and _normalize(c)
+}
+
+# Word-boundary patterns for short alias variants (≤5 chars after normalization).
+_SHORT_ALIAS_TERMS: Dict[str, re.Pattern] = {
+    term: re.compile(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])")
+    for term in _SKILL_ALIASES_NORM
+    if len(term) <= 5
+}
+
 
 def extract_skills_by_lookup(text: str) -> List[str]:
     """
     Lookup of SKILLS_LOOKUP terms in normalised text.
-    - Long terms (>4 chars): plain substring match (fast, low false-positive risk).
-    - Short terms (≤4 chars): word-boundary regex to avoid partial matches
+    - Long terms (>5 chars): plain substring match (fast, low false-positive risk).
+    - Short terms (≤5 chars): word-boundary regex to avoid partial matches
       ('sql' should not match 'psql', 'r' should not match 'errors').
+    Alias terms (SKILL_ALIASES) map variants → canonical; the canonical is added,
+    never the variant itself. Short aliases also use word-boundary patterns.
     """
     n = _normalize(text)
     found: set = set()
@@ -629,6 +729,13 @@ def extract_skills_by_lookup(text: str) -> List[str]:
         else:
             if term in n:
                 found.add(term)
+    for variant, canonical in _SKILL_ALIASES_NORM.items():
+        if variant in _SHORT_ALIAS_TERMS:
+            if _SHORT_ALIAS_TERMS[variant].search(n):
+                found.add(canonical)
+        else:
+            if variant in n:
+                found.add(canonical)
     return sorted(found)
 
 
