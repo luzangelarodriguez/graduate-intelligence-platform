@@ -503,3 +503,50 @@ class TestDepurarWorkflow:
             s for s in self.job["steps"] if s.get("name") == "Run depurar-skills"
         )
         assert "Mode" in step["run"]
+
+
+# ---------------------------------------------------------------------------
+# Import smoke-test: subprocess desde directorio distinto
+# ---------------------------------------------------------------------------
+
+class TestImportFromAnyDirectory:
+    """Verifica que el script importa correctamente sin PYTHONPATH manual."""
+
+    SCRIPT = str(PROJECT_ROOT / "scripts" / "ingesta" / "depurar_skills_programa.py")
+
+    def test_help_exits_zero_from_tmp(self, tmp_path):
+        """--help no conecta a la DB y sale con código 0, desde cualquier directorio."""
+        import subprocess
+        result = subprocess.run(
+            [sys.executable, self.SCRIPT, "--help"],
+            cwd=str(tmp_path),  # directorio distinto a la raíz del proyecto
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, (
+            f"--help falló con código {result.returncode}.\n"
+            f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        )
+        assert "program-id" in result.stdout, "--help debe mostrar los argumentos CLI"
+        assert "ModuleNotFoundError" not in result.stderr
+        assert "ImportError" not in result.stderr
+
+    def test_help_does_not_connect_to_db(self, tmp_path):
+        """--help no intenta conectarse a la base de datos (sin RAILWAY_DATABASE_URL)."""
+        import subprocess
+        env_no_db = {k: v for k, v in __import__("os").environ.items()
+                     if k not in ("RAILWAY_DATABASE_URL", "DATABASE_URL",
+                                  "DB_HOST", "PGHOST", "LOCAL_DB_HOST")}
+        result = subprocess.run(
+            [sys.executable, self.SCRIPT, "--help"],
+            cwd=str(tmp_path),
+            capture_output=True,
+            text=True,
+            env=env_no_db,
+        )
+        assert result.returncode == 0, (
+            f"--help sin credenciales falló con {result.returncode}.\n"
+            f"stderr: {result.stderr}"
+        )
+        assert "Missing PostgreSQL" not in result.stderr
+        assert "connect" not in result.stderr.lower() or "psycopg" not in result.stderr
