@@ -1,0 +1,131 @@
+name: Homologación Ocupacional (Manual)
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "Homologación Ocupacional (Manual)" → Run workflow.
+#
+# Modos seguros:
+#   dry_run=true  (default): corre run_job_homologation.py --dry-run, solo lectura.
+#   dry_run=false + apply_migration=false: corre el script en modo live sin aplicar migración.
+#   dry_run=false + apply_migration=true:  aplica la migración 033 y luego corre el script live.
+#
+# La migración NUNCA se aplica si dry_run=true (doble candado).
+# El secreto RAILWAY_DATABASE_URL se inyecta siempre porque el script necesita
+# leer la BD incluso en dry-run (lee patrones y jobs para simular).
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply_migration:
+        description: "Aplicar migración 033 de perfiles (default FALSE)"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Dry-run: lee BD pero no escribe cambios (default TRUE)"
+        required: false
+        default: true
+        type: boolean
+
+# Una sola corrida a la vez; una nueva espera a que termine la anterior.
+# cancel-in-progress: false para no interrumpir una escritura activa.
+concurrency:
+  group: homologacion-manual
+  cancel-in-progress: false
+
+jobs:
+  homologacion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUNBUFFERED: "1"
+      HOM_APPLY_MIGRATION: ${{ github.event.inputs.apply_migration }}
+      HOM_DRY_RUN:         ${{ github.event.inputs.dry_run }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Apply migration 033 (only if apply_migration=true AND dry_run=false)
+        if: ${{ github.event.inputs.apply_migration == 'true' && github.event.inputs.dry_run == 'false' }}
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          echo "=== Applying migration 033 ==="
+          python - <<'PYEOF'
+          import os, sys
+          from pathlib import Path
+
+          ROOT_DIR = Path(".").resolve()
+          if str(ROOT_DIR) not in sys.path:
+              sys.path.insert(0, str(ROOT_DIR))
+
+          from backend.database_config import get_connection_parameters
+          import psycopg2
+
+          cfg = get_connection_parameters()
+          conn = psycopg2.connect(
+              host=str(cfg["host"]), port=int(cfg["port"]),
+              dbname=str(cfg["database"]), user=str(cfg["user"]),
+              password=str(cfg["password"]), sslmode=str(cfg["sslmode"]),
+              connect_timeout=int(cfg["connect_timeout"]),
+          )
+          migration_path = ROOT_DIR / "database" / "migrations" / "033_occupational_profiles_negocios_internacionales.sql"
+          sql = migration_path.read_text(encoding="utf-8")
+          with conn.cursor() as cur:
+              cur.execute(sql)
+          conn.commit()
+          conn.close()
+          print("Migration 033 applied successfully.")
+          PYEOF
+
+      - name: Run job homologation
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+
+          ARGS=()
+          [ "$HOM_DRY_RUN" = "true" ] && ARGS+=(--dry-run)
+
+          echo "=== Homologación config ==="
+          echo "  apply_migration : $HOM_APPLY_MIGRATION"
+          echo "  dry_run         : $HOM_DRY_RUN"
+          echo "==========================="
+
+          python scripts/run_job_homologation.py "${ARGS[@]}" \
+            | tee /tmp/homologacion_output.txt
+
+          # Verificar coherencia del modo reportado.
+          REPORTED=$(grep -m1 "^.*DRY-RUN\|^.*dry.run\|^.*dry_run\|^.*live\|^.*Modo\|^.*mode" \
+                     /tmp/homologacion_output.txt 2>/dev/null || echo "(sin línea de modo)")
+          echo "Output summary: $REPORTED"
+
+          if [ "$HOM_DRY_RUN" = "true" ]; then
+            if grep -qi "actualiz" /tmp/homologacion_output.txt 2>/dev/null; then
+              echo "ERROR: dry_run=true pero el script reportó actualización de registros." >&2
+              exit 1
+            fi
+          fi
+          echo "Mode check OK"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: homologacion-report-${{ github.run_id }}
+          path: /tmp/homologacion_output.txt
+          retention-days: 30
+          if-no-files-found: warn
