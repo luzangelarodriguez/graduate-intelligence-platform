@@ -140,6 +140,15 @@ def _fetchone_as_dict(cur) -> dict | None:
     return dict(zip(cols, row))
 
 
+def _scalar(row, default: int = 0) -> int:
+    """Extract a single scalar value from a fetchone() row (dict or tuple)."""
+    if row is None:
+        return default
+    if isinstance(row, dict):
+        return list(row.values())[0]
+    return row[0]
+
+
 def _fetchall_as_dicts(cur) -> list[dict]:
     rows = cur.fetchall()
     if not rows:
@@ -375,9 +384,7 @@ def run(
                 "WHERE mc.specialization_id = %s"
             )
             cur.execute(count_before_sql, (program_id,))
-            count_before = (cur.fetchone() or [0])[0]
-            if hasattr(count_before, "__getitem__"):
-                count_before = count_before[0]
+            count_before = _scalar(cur.fetchone())
 
             for row in to_insert:
                 cur.execute(
@@ -403,9 +410,7 @@ def run(
 
             # 3. Verificar conteo DENTRO de la transacción, ANTES del commit
             cur.execute(count_before_sql, (program_id,))
-            count_after = (cur.fetchone() or [0])[0]
-            if hasattr(count_after, "__getitem__"):
-                count_after = count_after[0]
+            count_after = _scalar(cur.fetchone())
 
             expected = count_before + len(to_insert)
             if count_after != expected:
