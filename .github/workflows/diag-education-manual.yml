@@ -1,0 +1,58 @@
+name: Education Skills Diagnóstico (Manual)
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "Education Skills Diagnóstico (Manual)" → Run workflow.
+#
+# Diagnóstico de SOLO LECTURA sobre vacantes del dominio education (programa 148):
+#   1) Vacantes con texto de descripción y longitud promedio.
+#   2) Vacantes con al menos una skill (extract_skills_by_lookup).
+#   3) Top 40 skills más frecuentes.
+#   4) Skills de keep_skills_148.txt presentes en vacantes, con conteo.
+#   5) Top 30 candidatos a vocabulario no cubiertos por SKILLS_LOOKUP.
+#
+# Ningún INSERT / UPDATE / DELETE / DDL se ejecuta.
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  diagnostics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run education skills diagnostics
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          python scripts/diag/diag_education_skills.py 2>&1 | tee /tmp/education_skills_diag.txt
+          REPORTED_MODE=$(grep -m1 "^Mode" /tmp/education_skills_diag.txt)
+          if ! echo "$REPORTED_MODE" | grep -q "read-only"; then
+            echo "ERROR: modo esperado 'read-only' no encontrado en la salida." >&2
+            exit 1
+          fi
+          echo "Mode check OK: '$REPORTED_MODE'"
+
+      - name: Upload diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: education-skills-diag-${{ github.run_id }}
+          path: /tmp/education_skills_diag.txt
+          retention-days: 30
+          if-no-files-found: warn
