@@ -1,0 +1,57 @@
+name: SNIES Diagnóstico (Manual)
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "SNIES Diagnóstico (Manual)" → Run workflow.
+#
+# Diagnóstico de SOLO LECTURA sobre snies_estadisticas_programa:
+#   a) Columnas de la tabla (information_schema), incluye si existe specialization_id.
+#   b) Filas por año para códigos 107416, 108565, 109257, 109293.
+#   c) Filas con specialization_id NOT NULL y programas apuntados.
+#   d) Si esos 4 códigos existen en mineducacion.codigo_snies_programa.
+#
+# Ningún INSERT / UPDATE / DELETE / DDL se ejecuta.
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  diagnostics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run SNIES diagnostics
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          python scripts/diag/snies_programas.py 2>&1 | tee /tmp/snies_diag.txt
+          REPORTED_MODE=$(grep -m1 "^Mode" /tmp/snies_diag.txt)
+          if ! echo "$REPORTED_MODE" | grep -q "read-only"; then
+            echo "ERROR: modo esperado 'read-only' no encontrado en la salida." >&2
+            exit 1
+          fi
+          echo "Mode check OK: '$REPORTED_MODE'"
+
+      - name: Upload diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snies-diag-${{ github.run_id }}
+          path: /tmp/snies_diag.txt
+          retention-days: 30
+          if-no-files-found: warn

@@ -700,6 +700,14 @@ def related_universities(program_id: int) -> dict[str, Any]:
             146: """WHERE (m.nombre_programa ILIKE '%marketing%'
                        OR m.nombre_programa ILIKE '%publicidad%'
                        OR m.nombre_programa ILIKE '%mercadeo%')""",
+            147: """WHERE (m.nombre_programa ILIKE '%negocios internacionales%'
+                       OR m.nombre_programa ILIKE '%comercio exterior%'
+                       OR m.nombre_programa ILIKE '%comercio internacional%'
+                       OR m.nombre_programa ILIKE '%comercio y negocios internacionales%')""",
+            148: """WHERE (m.nombre_programa ILIKE '%educaci_n infantil%'
+                       OR m.nombre_programa ILIKE '%pedagog_a infantil%'
+                       OR m.nombre_programa ILIKE '%licenciatura%infantil%'
+                       OR m.nombre_programa ILIKE '%licenciatura%preescolar%')""",
         }
         where = PROGRAM_WHERE.get(program_id)
         if not where:
@@ -802,6 +810,14 @@ def oferta_demanda(program_id: int) -> dict[str, Any]:
             146: """WHERE (m.nombre_programa ILIKE '%marketing%'
                        OR m.nombre_programa ILIKE '%publicidad%'
                        OR m.nombre_programa ILIKE '%mercadeo%')""",
+            147: """WHERE (m.nombre_programa ILIKE '%negocios internacionales%'
+                       OR m.nombre_programa ILIKE '%comercio exterior%'
+                       OR m.nombre_programa ILIKE '%comercio internacional%'
+                       OR m.nombre_programa ILIKE '%comercio y negocios internacionales%')""",
+            148: """WHERE (m.nombre_programa ILIKE '%educaci_n infantil%'
+                       OR m.nombre_programa ILIKE '%pedagog_a infantil%'
+                       OR m.nombre_programa ILIKE '%licenciatura%infantil%'
+                       OR m.nombre_programa ILIKE '%licenciatura%preescolar%')""",
         }
 
         where = PROGRAM_WHERE.get(program_id)
