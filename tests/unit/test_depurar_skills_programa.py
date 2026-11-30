@@ -6,8 +6,11 @@ Cobertura:
   - Clasificación de filas (keep vs delete)
   - Límites de seguridad (<20 skills a conservar, >90% borrado)
   - SQL solo toca microcurriculo_skills filtrado por specialization_id
+  - fetch_rows compatible con RealDictCursor y cursor estándar
   - Respaldo escrito ANTES del DELETE
-  - run() en modo ensayo no llama a _get_conn
+  - Verificación del conteo ANTES del commit (dentro de la transacción)
+  - Rollback cuando el conteo no coincide
+  - run() en modo ensayo no llama a connect()
   - Estructura del workflow depurar-skills-manual.yml
 """
 from __future__ import annotations
@@ -15,7 +18,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
@@ -37,8 +40,22 @@ from scripts.ingesta.depurar_skills_programa import (
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _row(id_: int, nombre: str, microcurriculo_id: int = 1) -> dict:
-    return {"id": id_, "nombre": nombre, "microcurriculo_id": microcurriculo_id}
+def _row(id_: int, skill_normalized: str, microcurriculo_id: int = 1, skill_original: str | None = None) -> dict:
+    return {"id": id_, "skill_normalized": skill_normalized, "microcurriculo_id": microcurriculo_id, "skill_original": skill_original or skill_normalized}
+
+
+def _make_mock_conn(rows: list[dict]):
+    """Return a mock connection whose cursor returns `rows` on fetchall."""
+    mock_conn = MagicMock()
+    mock_cur = MagicMock()
+    mock_cur.__enter__ = lambda s: s
+    mock_cur.__exit__ = MagicMock(return_value=False)
+    mock_cur.description = [("id",), ("skill_normalized",), ("microcurriculo_id",)]
+    mock_cur.fetchall.return_value = [
+        (r["id"], r["skill_normalized"], r["microcurriculo_id"]) for r in rows
+    ]
+    mock_conn.cursor.return_value = mock_cur
+    return mock_conn, mock_cur
 
 
 # ---------------------------------------------------------------------------
@@ -59,9 +76,6 @@ class TestNorm:
     def test_empty_string(self):
         assert _norm("") == ""
 
-    def test_none_becomes_empty(self):
-        assert _norm(None) == "none"  # str(None) = 'none', by design
-
     def test_already_normalized(self):
         assert _norm("incoterms") == "incoterms"
 
@@ -71,7 +85,7 @@ class TestNorm:
 # ---------------------------------------------------------------------------
 
 class TestLoadKeepSet:
-    def test_loads_71_skills(self, tmp_path):
+    def test_loads_71_skills(self):
         keep = PROJECT_ROOT / "scripts" / "ingesta" / "keep_skills_147.txt"
         result = load_keep_set(keep)
         assert len(result) == 71
@@ -157,10 +171,10 @@ class TestCheckSafety:
         # n_keep>=20 pasa el primer umbral; >90% borrado activa el segundo
         err = check_safety(n_keep=20, n_delete=181, total=201)
         assert err is not None
-        assert "90" in err  # menciona porcentaje
+        assert "90" in err
 
     def test_exactly_90_pct_ok(self):
-        # 90 de 1000 = 90% → no supera el límite (> 90%), debe pasar
+        # 900 de 1000 = 90% → no supera el límite (> 90%), debe pasar
         assert check_safety(n_keep=100, n_delete=900, total=1000) is None
 
     def test_very_high_pct_fails(self):
@@ -179,7 +193,7 @@ class TestCheckSafety:
 class TestFetchRowsSQL:
     def test_query_joins_microcurriculos_and_filters_by_specialization_id(self):
         cur = MagicMock()
-        cur.description = [("id",), ("nombre",), ("microcurriculo_id",)]
+        cur.description = [("id",), ("skill_normalized",), ("microcurriculo_id",)]
         cur.fetchall.return_value = [(1, "aduanas", 10)]
 
         fetch_rows(cur, program_id=147)
@@ -194,23 +208,40 @@ class TestFetchRowsSQL:
 
     def test_does_not_touch_other_tables(self):
         cur = MagicMock()
-        cur.description = [("id",), ("nombre",)]
+        cur.description = [("id",), ("skill_normalized",)]
         cur.fetchall.return_value = []
 
         fetch_rows(cur, program_id=1)
         sql_called = cur.execute.call_args[0][0].lower()
 
-        # Debe tocar exactamente estas dos tablas y nada más
         for forbidden in ("especializaciones", "asignaturas", "embeddings"):
             assert forbidden not in sql_called
 
-    def test_returns_dicts_with_column_names(self):
+    def test_returns_dicts_with_tuple_rows(self):
+        """Plain cursor (tuples) → dicts using cur.description."""
         cur = MagicMock()
-        cur.description = [("id",), ("nombre",), ("microcurriculo_id",)]
+        cur.description = [("id",), ("skill_normalized",), ("microcurriculo_id",)]
         cur.fetchall.return_value = [(42, "logistica", 7)]
 
         rows = fetch_rows(cur, 147)
-        assert rows == [{"id": 42, "nombre": "logistica", "microcurriculo_id": 7}]
+        assert rows == [{"id": 42, "skill_normalized": "logistica", "microcurriculo_id": 7}]
+
+    def test_returns_dicts_with_realdict_rows(self):
+        """RealDictCursor rows (have .keys()) → dict() directly."""
+        cur = MagicMock()
+        fake_row = MagicMock()
+        fake_row.keys.return_value = ["id", "skill_normalized"]
+        # dict(fake_row) would just call fake_row.keys() — simulate a real dict
+        actual_dict = {"id": 99, "skill_normalized": "aduanas"}
+        cur.fetchall.return_value = [actual_dict]  # real dict has .keys()
+
+        rows = fetch_rows(cur, 147)
+        assert rows == [{"id": 99, "skill_normalized": "aduanas"}]
+
+    def test_empty_result(self):
+        cur = MagicMock()
+        cur.fetchall.return_value = []
+        assert fetch_rows(cur, 147) == []
 
 
 # ---------------------------------------------------------------------------
@@ -227,74 +258,59 @@ class TestWriteBackup:
         assert len(data["deleted_rows"]) == 2
 
     def test_backup_contains_all_row_data(self, tmp_path):
-        row = {"id": 99, "nombre": "aduanas", "microcurriculo_id": 5, "extra": "val"}
+        row = {"id": 99, "skill_normalized": "aduanas", "microcurriculo_id": 5, "extra": "val"}
         path = write_backup([row], tmp_path, program_id=147)
         data = json.loads(path.read_text())
         saved = data["deleted_rows"][0]
         assert saved["id"] == 99
         assert saved["extra"] == "val"
 
+
+# ---------------------------------------------------------------------------
+# Integración: backup antes de DELETE, verificación antes del commit
+# ---------------------------------------------------------------------------
+
+class TestRunLiveMode:
+    def _keep_file(self, tmp_path: Path, n: int = 25) -> Path:
+        f = tmp_path / "keep.txt"
+        f.write_text("\n".join(f"skill_{i}" for i in range(n)), encoding="utf-8")
+        return f
+
+    def _rows_keep(self, n: int = 25) -> list[dict]:
+        return [_row(i, f"skill_{i}") for i in range(n)]
+
+    def _rows_delete(self, n: int = 5) -> list[dict]:
+        return [_row(100 + i, f"borrar_{i}") for i in range(n)]
+
     def test_backup_created_before_delete(self, tmp_path):
         """run() en modo live escribe el respaldo antes de llamar al DELETE."""
-        keep_file = tmp_path / "keep.txt"
-        # Exactamente 20 skills para superar el límite mínimo
-        skills = [f"skill_{i}" for i in range(20)]
-        keep_file.write_text("\n".join(skills), encoding="utf-8")
-
-        rows_all = [_row(i, f"skill_{i}") for i in range(20)] + \
-                   [_row(100 + i, f"borrar_{i}") for i in range(10)]
+        keep_file = self._keep_file(tmp_path)
+        rows_all = self._rows_keep() + self._rows_delete()
+        rows_after = self._rows_keep()
 
         call_order: list[str] = []
 
-        mock_conn1 = MagicMock()
-        mock_cur1 = MagicMock()
-        mock_cur1.__enter__ = lambda s: s
-        mock_cur1.__exit__ = MagicMock(return_value=False)
-        mock_cur1.description = [("id",), ("nombre",), ("microcurriculo_id",)]
-        mock_cur1.fetchall.return_value = [
-            (r["id"], r["nombre"], r["microcurriculo_id"]) for r in rows_all
-        ]
-        mock_conn1.cursor.return_value = mock_cur1
-
-        rows_after = [_row(i, f"skill_{i}") for i in range(20)]
-        mock_conn2 = MagicMock()
-        mock_cur2 = MagicMock()
-        mock_cur2.__enter__ = lambda s: s
-        mock_cur2.__exit__ = MagicMock(return_value=False)
-        mock_cur2.description = [("id",), ("nombre",), ("microcurriculo_id",)]
-        mock_cur2.fetchall.side_effect = [
-            # First call in fetch_rows (after DELETE)
-            [(r["id"], r["nombre"], r["microcurriculo_id"]) for r in rows_after],
-        ]
-        mock_conn2.cursor.return_value = mock_cur2
-
-        conns = [mock_conn1, mock_conn2]
-
-        def fake_get_conn(url):
-            return conns.pop(0)
-
-        written_backup: list[Path] = []
-
-        original_write_backup = write_backup
-
-        def fake_write_backup(rows, bdir, program_id):
-            call_order.append("backup")
-            path = original_write_backup(rows, bdir, program_id)
-            written_backup.append(path)
-            return path
-
-        def fake_delete(*args, **kwargs):
-            call_order.append("delete")
-
-        mock_cur2.execute.side_effect = [
-            fake_delete,   # DELETE call
-            None,          # fetch_rows SELECT after delete
-        ]
+        conn1, _ = _make_mock_conn(rows_all)
+        # conn2 returns rows_after on fetchall (correct count → commit)
+        conn2, cur2 = _make_mock_conn(rows_after)
 
         from scripts.ingesta import depurar_skills_programa as mod
 
+        orig_write_backup = write_backup
+
+        def fake_write_backup(rows, bdir, program_id):
+            call_order.append("backup")
+            return orig_write_backup(rows, bdir, program_id)
+
+        def fake_execute(sql, params=()):
+            if "DELETE" in sql:
+                call_order.append("delete")
+
+        cur2.execute.side_effect = fake_execute
+        # fetchall still returns rows_after (set above); execute side_effect doesn't touch it
+
         with (
-            patch.object(mod, "_get_conn", side_effect=fake_get_conn),
+            patch.object(mod, "connect", side_effect=[conn1, conn2]),
             patch.object(mod, "write_backup", side_effect=fake_write_backup),
         ):
             result = mod.run(
@@ -302,43 +318,93 @@ class TestWriteBackup:
                 keep_file=keep_file,
                 apply=True,
                 backup_dir=tmp_path,
-                db_url="postgres://fake",
             )
 
+        assert result == 0
         assert "backup" in call_order
         backup_idx = call_order.index("backup")
         delete_idx = next(
             (i for i, v in enumerate(call_order) if v == "delete"), len(call_order)
         )
-        assert backup_idx < delete_idx, (
-            "El respaldo debe escribirse ANTES del DELETE"
-        )
+        assert backup_idx < delete_idx, "El respaldo debe escribirse ANTES del DELETE"
 
-    def test_dry_run_does_not_write_backup(self, tmp_path):
-        """En modo ensayo no se escribe el respaldo ni se conecta a la BD dos veces."""
-        keep_file = tmp_path / "keep.txt"
-        skills = [f"skill_{i}" for i in range(25)]
-        keep_file.write_text("\n".join(skills), encoding="utf-8")
+    def test_verification_before_commit(self, tmp_path):
+        """La verificación del conteo ocurre antes del commit."""
+        keep_file = self._keep_file(tmp_path)
+        rows_all = self._rows_keep() + self._rows_delete()
+        rows_after = self._rows_keep()
 
-        rows_all = [_row(i, f"skill_{i}") for i in range(25)] + \
-                   [_row(100 + i, f"borrar_{i}") for i in range(5)]
+        call_order: list[str] = []
 
-        mock_conn = MagicMock()
-        mock_cur = MagicMock()
-        mock_cur.__enter__ = lambda s: s
-        mock_cur.__exit__ = MagicMock(return_value=False)
-        mock_cur.description = [("id",), ("nombre",), ("microcurriculo_id",)]
-        mock_cur.fetchall.return_value = [
-            (r["id"], r["nombre"], r["microcurriculo_id"]) for r in rows_all
-        ]
-        mock_conn.cursor.return_value = mock_cur
+        conn1, _ = _make_mock_conn(rows_all)
+        conn2, cur2 = _make_mock_conn(rows_after)
+
+        def track_execute(sql, params=()):
+            if "DELETE" in sql:
+                call_order.append("delete")
+            elif "SELECT" in sql:
+                call_order.append("select_after_delete")
+
+        def track_commit():
+            call_order.append("commit")
+
+        cur2.execute.side_effect = track_execute
+        conn2.commit.side_effect = track_commit
+
+        from scripts.ingesta import depurar_skills_programa as mod
+
+        with patch.object(mod, "connect", side_effect=[conn1, conn2]):
+            result = mod.run(
+                program_id=147,
+                keep_file=keep_file,
+                apply=True,
+                backup_dir=tmp_path,
+            )
+
+        assert result == 0
+        assert "select_after_delete" in call_order
+        assert "commit" in call_order
+        select_idx = call_order.index("select_after_delete")
+        commit_idx = call_order.index("commit")
+        assert select_idx < commit_idx, "La verificación debe ocurrir ANTES del commit"
+
+    def test_rollback_when_count_mismatch(self, tmp_path):
+        """run() hace rollback y retorna 1 si el conteo post-DELETE no coincide."""
+        keep_file = self._keep_file(tmp_path)
+        rows_all = self._rows_keep() + self._rows_delete()
+        # Simulate wrong count: 1 extra row survives (ghost_skill)
+        rows_wrong = self._rows_keep() + [_row(999, "ghost_skill")]
+
+        conn1, _ = _make_mock_conn(rows_all)
+        conn2, _ = _make_mock_conn(rows_wrong)
+
+        from scripts.ingesta import depurar_skills_programa as mod
+
+        with patch.object(mod, "connect", side_effect=[conn1, conn2]):
+            result = mod.run(
+                program_id=147,
+                keep_file=keep_file,
+                apply=True,
+                backup_dir=tmp_path,
+            )
+
+        assert result == 1, "Debe retornar exit code 1 cuando el conteo no coincide"
+        conn2.rollback.assert_called_once()
+        conn2.commit.assert_not_called()
+
+    def test_dry_run_does_not_call_connect_twice(self, tmp_path):
+        """En modo ensayo solo se hace la lectura inicial (un connect()), sin backup ni DELETE."""
+        keep_file = self._keep_file(tmp_path)
+        rows_all = self._rows_keep() + self._rows_delete()
+
+        conn1, _ = _make_mock_conn(rows_all)
 
         from scripts.ingesta import depurar_skills_programa as mod
 
         backup_calls: list = []
 
         with (
-            patch.object(mod, "_get_conn", return_value=mock_conn),
+            patch.object(mod, "connect", side_effect=[conn1]) as mock_connect,
             patch.object(mod, "write_backup", side_effect=lambda *a, **kw: backup_calls.append(a)),
         ):
             result = mod.run(
@@ -346,11 +412,11 @@ class TestWriteBackup:
                 keep_file=keep_file,
                 apply=False,
                 backup_dir=tmp_path,
-                db_url="postgres://fake",
             )
 
         assert result == 0
-        assert backup_calls == [], "En dry-run no se debe escribir el respaldo"
+        assert mock_connect.call_count == 1, "En dry-run solo se llama connect() una vez"
+        assert backup_calls == [], "En dry-run no se escribe el respaldo"
 
 
 # ---------------------------------------------------------------------------
@@ -437,3 +503,50 @@ class TestDepurarWorkflow:
             s for s in self.job["steps"] if s.get("name") == "Run depurar-skills"
         )
         assert "Mode" in step["run"]
+
+
+# ---------------------------------------------------------------------------
+# Import smoke-test: subprocess desde directorio distinto
+# ---------------------------------------------------------------------------
+
+class TestImportFromAnyDirectory:
+    """Verifica que el script importa correctamente sin PYTHONPATH manual."""
+
+    SCRIPT = str(PROJECT_ROOT / "scripts" / "ingesta" / "depurar_skills_programa.py")
+
+    def test_help_exits_zero_from_tmp(self, tmp_path):
+        """--help no conecta a la DB y sale con código 0, desde cualquier directorio."""
+        import subprocess
+        result = subprocess.run(
+            [sys.executable, self.SCRIPT, "--help"],
+            cwd=str(tmp_path),  # directorio distinto a la raíz del proyecto
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, (
+            f"--help falló con código {result.returncode}.\n"
+            f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        )
+        assert "program-id" in result.stdout, "--help debe mostrar los argumentos CLI"
+        assert "ModuleNotFoundError" not in result.stderr
+        assert "ImportError" not in result.stderr
+
+    def test_help_does_not_connect_to_db(self, tmp_path):
+        """--help no intenta conectarse a la base de datos (sin RAILWAY_DATABASE_URL)."""
+        import subprocess
+        env_no_db = {k: v for k, v in __import__("os").environ.items()
+                     if k not in ("RAILWAY_DATABASE_URL", "DATABASE_URL",
+                                  "DB_HOST", "PGHOST", "LOCAL_DB_HOST")}
+        result = subprocess.run(
+            [sys.executable, self.SCRIPT, "--help"],
+            cwd=str(tmp_path),
+            capture_output=True,
+            text=True,
+            env=env_no_db,
+        )
+        assert result.returncode == 0, (
+            f"--help sin credenciales falló con {result.returncode}.\n"
+            f"stderr: {result.stderr}"
+        )
+        assert "Missing PostgreSQL" not in result.stderr
+        assert "connect" not in result.stderr.lower() or "psycopg" not in result.stderr

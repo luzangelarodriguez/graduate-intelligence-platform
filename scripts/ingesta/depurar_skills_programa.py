@@ -7,13 +7,18 @@ specialization_id = --program-id. Nunca toca otras tablas ni otros programas.
 
 Modos:
   Ensayo  (sin --apply): imprime qué se borraría, no escribe nada.
-  Live    (--apply)    : escribe respaldo JSON → DELETE en transacción → verifica conteo.
+  Live    (--apply)    : escribe respaldo JSON → DELETE en transacción →
+                         verifica conteo ANTES del commit → commit o rollback.
 
 Protecciones:
   - Aborta si keep-set < 20 skills.
   - Aborta si se borraría > 90 % de las filas.
-  - Respaldo escrito ANTES del borrado; DELETE en la misma transacción.
+  - Respaldo escrito ANTES del borrado.
+  - Verificación del conteo dentro de la misma transacción, ANTES del commit;
+    si no coincide → rollback + exit 1.
   - Sin confirmación interactiva (la protección es el workflow y el respaldo).
+  - Conexión vía connect() de ml.academic_relevance_engine (lee
+    RAILWAY_DATABASE_URL del entorno, igual que run_semantic_matching.py).
 
 Uso:
   python scripts/ingesta/depurar_skills_programa.py \\
@@ -29,16 +34,19 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import getpass
 import json
-import os
 import re
 import sys
+from collections import Counter
 import unicodedata
 from pathlib import Path
 from typing import Any
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+ROOT_DIR = Path(__file__).resolve().parents[2]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from ml.academic_relevance_engine import connect  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Normalización — mismo algoritmo que ingest_microcurriculos.py
@@ -66,16 +74,15 @@ def load_keep_set(keep_file: Path) -> set[str]:
 
 
 # ---------------------------------------------------------------------------
-# Base de datos
+# Base de datos — compatible con RealDictCursor y cursor estándar
 # ---------------------------------------------------------------------------
 
-def _get_conn(db_url: str):
-    import psycopg2
-    return psycopg2.connect(db_url)
-
-
 def fetch_rows(cur, program_id: int) -> list[dict]:
-    """Fetch all microcurriculo_skills for the given program (read-only query)."""
+    """Fetch all microcurriculo_skills for the given program (read-only query).
+
+    Works with both RealDictCursor (connect() default) and plain cursors
+    (unit-test mocks that return tuples).
+    """
     cur.execute(
         """
         SELECT ms.*
@@ -85,8 +92,14 @@ def fetch_rows(cur, program_id: int) -> list[dict]:
         """,
         (program_id,),
     )
+    rows = cur.fetchall()
+    if not rows:
+        return []
+    # RealDictCursor returns dict-like rows; plain cursor returns tuples.
+    if hasattr(rows[0], "keys"):
+        return [dict(row) for row in rows]
     cols = [desc[0] for desc in cur.description]
-    return [dict(zip(cols, row)) for row in cur.fetchall()]
+    return [dict(zip(cols, row)) for row in rows]
 
 
 # ---------------------------------------------------------------------------
@@ -94,12 +107,13 @@ def fetch_rows(cur, program_id: int) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 def classify(rows: list[dict], keep_set: set[str]) -> tuple[list[dict], list[dict]]:
-    """Return (to_keep, to_delete) based on normalised 'nombre' column."""
+    """Return (to_keep, to_delete) based on normalised skill_normalized column."""
     to_keep: list[dict] = []
     to_delete: list[dict] = []
     for row in rows:
-        nombre_norm = _norm(row.get("nombre") or "")
-        (to_keep if nombre_norm in keep_set else to_delete).append(row)
+        skill_val = row.get("skill_normalized") or row.get("skill_original") or ""
+        skill_norm = _norm(skill_val)
+        (to_keep if skill_norm in keep_set else to_delete).append(row)
     return to_keep, to_delete
 
 
@@ -146,11 +160,10 @@ def run(
     keep_file: Path,
     apply: bool,
     backup_dir: Path,
-    db_url: str,
 ) -> int:
     keep_set = load_keep_set(keep_file)
 
-    conn = _get_conn(db_url)
+    conn = connect()
     try:
         with conn.cursor() as cur:
             rows = fetch_rows(cur, program_id)
@@ -169,10 +182,11 @@ def run(
     n_delete = len(to_delete)
     pct_delete = n_delete / total * 100 if total else 0.0
 
-    keep_names_norm = {_norm(r.get("nombre") or "") for r in to_keep}
+    keep_names_norm = {_norm(r.get("skill_normalized") or r.get("skill_original") or "") for r in to_keep}
     missing_from_program = sorted(keep_set - keep_names_norm)
-    distinct_delete = len({_norm(r.get("nombre") or "") for r in to_delete})
+    distinct_delete = len({_norm(r.get("skill_normalized") or r.get("skill_original") or "") for r in to_delete})
     distinct_keep = len(keep_names_norm)
+    distinct_total = len({_norm(r.get("skill_normalized") or r.get("skill_original") or "") for r in rows})
 
     # Protección antes de cualquier escritura
     safety_error = check_safety(n_keep, n_delete, total)
@@ -184,9 +198,19 @@ def run(
     print(f"Mode: {mode}")
     print(f"Program ID       : {program_id}")
     print(f"Total filas      : {total}")
-    print(f"A conservar      : {n_keep}  ({distinct_keep} skills distintas)")
+    print(f"Skills distintas : {distinct_total}  (programa)")
+    print(f"A conservar      : {n_keep}  ({distinct_keep}/{len(keep_set)} skills del keep-file)")
     print(f"A borrar         : {n_delete}  ({distinct_delete} skills distintas)")
     print(f"% borrado        : {pct_delete:.1f}%")
+
+    if to_delete:
+        delete_counts = Counter(
+            _norm(r.get("skill_normalized") or r.get("skill_original") or "") for r in to_delete
+        )
+        top10 = delete_counts.most_common(10)
+        print("\nTop 10 skills a borrar (más frecuentes):")
+        for skill, cnt in top10:
+            print(f"  {cnt:4d}x  {skill or '(vacío)'}")
 
     if missing_from_program:
         print(
@@ -199,32 +223,35 @@ def run(
     if not apply:
         return 0
 
-    # --- Live: respaldo → DELETE → verificación (en una sola conexión/transacción) ---
+    # --- Live: respaldo → DELETE → verificar ANTES del commit → commit/rollback ---
     backup_path = write_backup(to_delete, backup_dir, program_id)
     print(f"\nRespaldo escrito : {backup_path}")
 
     ids_to_delete = [r["id"] for r in to_delete]
-    conn = _get_conn(db_url)
+    conn = connect()
     try:
         with conn.cursor() as cur:
             cur.execute(
                 "DELETE FROM microcurriculo_skills WHERE id = ANY(%s)",
                 (ids_to_delete,),
             )
-            conn.commit()
-
+            # Verificar dentro de la misma transacción, ANTES del commit.
             rows_after = fetch_rows(cur, program_id)
             n_after = len(rows_after)
 
+            if n_after != n_keep:
+                conn.rollback()
+                print(
+                    f"ERROR: conteo esperado {n_keep}, encontrado {n_after}. "
+                    f"Rollback ejecutado.",
+                    file=sys.stderr,
+                )
+                return 1
+
+            conn.commit()
+
         print(f"Borradas         : {n_delete} filas")
         print(f"Filas restantes  : {n_after}")
-
-        if n_after != n_keep:
-            print(
-                f"ERROR: conteo esperado {n_keep}, encontrado {n_after}.",
-                file=sys.stderr,
-            )
-            return 1
     except Exception:
         conn.rollback()
         raise
@@ -252,19 +279,12 @@ def main(argv: list[str] | None = None) -> None:
                         help="Directorio para el respaldo JSON (default: outputs/).")
     args = parser.parse_args(argv)
 
-    db_url = os.environ.get("RAILWAY_DATABASE_URL") or getpass.getpass(
-        "  RAILWAY_DATABASE_URL (postgres://...): "
-    )
-    if not db_url:
-        sys.exit("ERROR: RAILWAY_DATABASE_URL vacío.")
-
     sys.exit(
         run(
             program_id=args.program_id,
             keep_file=args.keep_file,
             apply=args.apply,
             backup_dir=args.backup_dir,
-            db_url=db_url,
         )
     )
 
