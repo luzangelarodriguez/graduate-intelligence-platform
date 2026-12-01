@@ -308,14 +308,6 @@ _DOMAIN_BUCKETS: Dict[str, List[str]] = {
                               "lead generation", "inbound marketing"],
                               # "seo" is in _DOMAIN_BUCKET_BOUNDARY → uses word-boundary regex
                               # in _bucket_hit() to prevent "aseo" → marketing_commercial.
-    "sst": [
-        "seguridad y salud", "sst", "sg-sst", "sgsst", "hse", "hsq", "hseq",
-        "riesgos laborales", "salud ocupacional", "higiene industrial",
-        "ergonomia", "arl", "iso 45001", "decreto 1072", "resolucion 0312",
-        "accidente de trabajo", "enfermedad laboral", "copasst",
-        "brigadas", "trabajo en alturas", "espacios confinados",
-        "medicina del trabajo", "epp",
-    ],
 }
 
 
@@ -325,7 +317,7 @@ _DOMAIN_BUCKET_BOUNDARY: Dict[str, re.Pattern] = {}
 
 
 def _build_bucket_boundary_patterns() -> None:
-    boundary_terms = {"seo", "sem", "sql", "crm", "api", "pmp", "soc", "siem", "sst", "hse", "hsq", "arl", "epp"}
+    boundary_terms = {"seo", "sem", "sql", "crm", "api", "pmp", "soc", "siem"}
     for kw in boundary_terms:
         _DOMAIN_BUCKET_BOUNDARY[kw] = re.compile(
             r"(?<![a-z0-9])" + re.escape(_normalize(kw)) + r"(?![a-z0-9])"
@@ -362,16 +354,10 @@ def _infer_domain(text: str, program_name: str = "") -> str:
                      "mercadeo y publicidad", "marketing y publicidad")
     if any(kw in name_n for kw in _MKT_OVERRIDE):
         return "marketing_commercial"
-    _SST_OVERRIDE = ("seguridad y salud", "sg-sst", "sgsst", "salud ocupacional",
-                     "higiene industrial", "riesgos laborales", "hseq", "administracion sst")
-    if any(kw in name_n for kw in _SST_OVERRIDE):
-        return "sst"
     n = _normalize(text)
     # Also check full text for override keywords
     if any(kw in n for kw in _EDUCATION_OVERRIDE):
         return "education"
-    if any(kw in n for kw in _SST_OVERRIDE):
-        return "sst"
     best = ("general", 0)
     for dom, kws in _DOMAIN_BUCKETS.items():
         hits = sum(1 for kw in kws if _bucket_hit(kw, n))
@@ -394,7 +380,6 @@ _COMPATIBLE_DOMAINS: Dict[str, set] = {
     "criminologia": {"criminologia"},
     "education":    {"education"},
     "finanzas": {"finanzas"},
-    "sst":      {"sst"},
     "project_management": {"project_management", "gestion", "negocios_internacionales"},
     "negocios_internacionales": {"negocios_internacionales", "gestion"},
     # "general" removed from marketing_commercial: unclassified jobs (B2B, BI,
@@ -727,31 +712,6 @@ SKILLS_LOOKUP: List[str] = [
     "innovacion educativa", "investigacion educativa", "neuroeducacion",
     "competencias digitales", "tic en educacion infantil", "nutricion",
     "higiene", "habitos saludables", "promocion de la salud",
-    # --- Seguridad y Salud en el Trabajo (programa 150) ---
-    "sistema de gestion de seguridad y salud en el trabajo",
-    "sg-sst", "sgsst", "decreto 1072", "resolucion 0312",
-    "gestion de riesgos laborales", "riesgos laborales",
-    "identificacion de peligros", "matriz de riesgos",
-    "evaluacion de riesgos", "control de riesgos",
-    "accidente de trabajo", "investigacion de accidentes",
-    "enfermedad laboral", "ausentismo laboral",
-    "higiene industrial", "higiene ocupacional",
-    "salud ocupacional", "medicina del trabajo",
-    "vigilancia epidemiologica", "examenes medicos ocupacionales",
-    "ergonomia", "carga fisica", "carga cognitiva",
-    "epp", "elementos de proteccion personal",
-    "trabajo en alturas", "espacios confinados",
-    "sustancias quimicas peligrosas", "sustancias peligrosas",
-    "iso 45001", "ohsas 18001",
-    "copasst", "brigadas de emergencia", "plan de emergencias",
-    "simulacro de emergencias", "evacuacion",
-    "arl", "sistema general de riesgos laborales",
-    "auditoria sg-sst", "indicadores de accidentalidad",
-    "estadisticas de accidentalidad", "tasa de accidentalidad",
-    "capacitacion en seguridad", "induccion en seguridad",
-    "cultura de seguridad", "comportamiento seguro",
-    "permisos de trabajo", "analisis de trabajo seguro",
-    "hse", "hseq", "hsq",
 ]
 
 # Single-character and noise tokens that must never be treated as skills.
@@ -968,69 +928,6 @@ SKILL_ALIASES: Dict[str, str] = {
     "formative assessment":           "evaluacion formativa",
     # educacion inclusiva
     "inclusive education":            "educacion inclusiva",
-    # --- SST (programa 150) ---
-    # sistema de gestion de seguridad y salud en el trabajo
-    "sg sst":                         "sistema de gestion de seguridad y salud en el trabajo",
-    "sistema de gestion sst":         "sistema de gestion de seguridad y salud en el trabajo",
-    "safety management system":       "sistema de gestion de seguridad y salud en el trabajo",
-    "occupational health and safety": "sistema de gestion de seguridad y salud en el trabajo",
-    "ohs":                            "sistema de gestion de seguridad y salud en el trabajo",
-    # gestion de riesgos laborales
-    "risk management":                "gestion de riesgos laborales",
-    "gestion de riesgos":             "gestion de riesgos laborales",
-    # identificacion de peligros
-    "hazard identification":          "identificacion de peligros",
-    "peligros":                       "identificacion de peligros",
-    # evaluacion de riesgos
-    "risk assessment":                "evaluacion de riesgos",
-    "valoracion de riesgos":          "evaluacion de riesgos",
-    # accidente de trabajo
-    "accidente laboral":              "accidente de trabajo",
-    "accident investigation":         "accidente de trabajo",
-    # higiene industrial
-    "industrial hygiene":             "higiene industrial",
-    # salud ocupacional
-    "occupational health":            "salud ocupacional",
-    # medicina del trabajo
-    "occupational medicine":          "medicina del trabajo",
-    # ergonomia
-    "ergonomics":                     "ergonomia",
-    "ergonomics at work":             "ergonomia",
-    # epp
-    "ppe":                            "epp",
-    "personal protective equipment":  "epp",
-    # trabajo en alturas
-    "work at height":                 "trabajo en alturas",
-    "altura":                         "trabajo en alturas",
-    # iso 45001
-    "iso45001":                       "iso 45001",
-    # copasst
-    "comite paritario":               "copasst",
-    # brigadas de emergencia
-    "emergency response team":        "brigadas de emergencia",
-    "brigada":                        "brigadas de emergencia",
-    # plan de emergencias
-    "emergency plan":                 "plan de emergencias",
-    "plan de contingencia":           "plan de emergencias",
-    # arl
-    "administradora de riesgos laborales": "arl",
-    # auditoria sg-sst
-    "auditoria sst":                  "auditoria sg-sst",
-    "safety audit":                   "auditoria sg-sst",
-    # cultura de seguridad
-    "safety culture":                 "cultura de seguridad",
-    # permisos de trabajo
-    "work permits":                   "permisos de trabajo",
-    "permiso de trabajo":             "permisos de trabajo",
-    # analisis de trabajo seguro
-    "job safety analysis":            "analisis de trabajo seguro",
-    "jsa":                            "analisis de trabajo seguro",
-    "ats":                            "analisis de trabajo seguro",
-    # hse
-    "health safety environment":      "hse",
-    "health and safety":              "hse",
-    # hseq
-    "health safety environment quality": "hseq",
 }
 
 # Pre-normalise the lookup list once at import time; skip excluded tokens.
