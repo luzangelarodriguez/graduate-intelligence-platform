@@ -175,8 +175,20 @@ class TestBuildSearchSqlParams(unittest.TestCase):
         result = build_search_sql(_MIN_COLS, ["contadur"], True)
         sql, params = result
         self.assertIn("unaccent(nombre_programa)", sql)
-        # The SQL uses %%(key)s (double-percent) so psycopg2 renders %(pat0)s at execute time.
-        self.assertIn("unaccent(%%(pat0)s)", sql)
+        self.assertIn("unaccent(%(pat0)s)", sql)
+
+    def test_no_double_percent_placeholders(self):
+        """SQL must use %(patN)s (single %) — %%(patN)s causes a psycopg2 syntax error."""
+        for use_unaccent in (True, False):
+            result = build_search_sql(_MIN_COLS, ["contadur", "seguridad"], use_unaccent)
+            self.assertIsNotNone(result)
+            sql, _ = result
+            # No %%(  anywhere that would indicate a double-escaped placeholder
+            self.assertNotIn("%%(", sql, msg=f"Double-%% placeholder found (use_unaccent={use_unaccent})")
+            # Each placeholder appears as %(patN)s
+            for i in range(2):
+                self.assertIn(f"%(pat{i})s", sql,
+                              msg=f"%(pat{i})s not found (use_unaccent={use_unaccent})")
 
     def test_no_unaccent_uses_plain_ilike(self):
         result = build_search_sql(_MIN_COLS, ["contadur"], False)
