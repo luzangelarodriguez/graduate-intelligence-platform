@@ -553,3 +553,103 @@ class TestImportScript:
         assert result.returncode == 0, f"stderr: {result.stderr}"
         assert "Missing PostgreSQL" not in result.stderr
         assert "OperationalError" not in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# TestPrograma149Presencia — 149 en PROGRAM_WHERE (ambos dicts) y en PROGRAMS
+# ---------------------------------------------------------------------------
+
+class TestPrograma149Presencia:
+    """Verifica que programa 149 (Contaduría) está registrado correctamente."""
+
+    def _load_program_where_dicts(self):
+        """Extrae todos los conjuntos de keys de los dos PROGRAM_WHERE en api/main.py.
+
+        Handles both plain assignments (ast.Assign) and annotated assignments
+        (ast.AnnAssign) like `PROGRAM_WHERE: dict[int, str] = {...}`.
+        """
+        import ast
+
+        api_path = Path(__file__).parents[2] / "api" / "main.py"
+        source = api_path.read_text()
+        tree = ast.parse(source)
+        program_where_dicts = []
+
+        def _extract_keys(dict_node):
+            keys = set()
+            for k in dict_node.keys:
+                if isinstance(k, ast.Constant):
+                    keys.add(k.value)
+            return keys
+
+        for node in ast.walk(tree):
+            # Plain assignment: PROGRAM_WHERE = {...}
+            if (
+                isinstance(node, ast.Assign)
+                and any(
+                    isinstance(t, ast.Name) and t.id == "PROGRAM_WHERE"
+                    for t in node.targets
+                )
+                and isinstance(node.value, ast.Dict)
+            ):
+                program_where_dicts.append(_extract_keys(node.value))
+            # Annotated assignment: PROGRAM_WHERE: dict[int, str] = {...}
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id == "PROGRAM_WHERE"
+                and node.value is not None
+                and isinstance(node.value, ast.Dict)
+            ):
+                program_where_dicts.append(_extract_keys(node.value))
+
+        return program_where_dicts
+
+    def test_149_in_both_program_where_dicts(self):
+        dicts = self._load_program_where_dicts()
+        assert len(dicts) == 2, f"Expected 2 PROGRAM_WHERE dicts, found {len(dicts)}"
+        for i, keys in enumerate(dicts):
+            assert 149 in keys, f"PROGRAM_WHERE dict #{i+1} is missing key 149"
+
+    def test_150_appears_exactly_once_in_each_program_where_dict(self):
+        dicts = self._load_program_where_dicts()
+        assert len(dicts) == 2, f"Expected 2 PROGRAM_WHERE dicts, found {len(dicts)}"
+        for i, keys in enumerate(dicts):
+            assert 150 in keys, f"PROGRAM_WHERE dict #{i+1} is missing key 150 (should appear exactly once)"
+
+    def test_149_in_frontend_programs(self):
+        tsx_path = (
+            Path(__file__).parents[2]
+            / "graduate_intelligence_platform"
+            / "frontend"
+            / "src"
+            / "pages"
+            / "ObservatorioStorytelling.tsx"
+        )
+        source = tsx_path.read_text()
+        assert "id: 149" in source, "Program 149 missing from PROGRAMS array in ObservatorioStorytelling.tsx"
+
+    def test_150_appears_exactly_once_in_frontend_programs(self):
+        tsx_path = (
+            Path(__file__).parents[2]
+            / "graduate_intelligence_platform"
+            / "frontend"
+            / "src"
+            / "pages"
+            / "ObservatorioStorytelling.tsx"
+        )
+        source = tsx_path.read_text()
+        count = source.count("id: 150")
+        assert count == 1, f"Expected 'id: 150' exactly once in ObservatorioStorytelling.tsx, found {count}"
+
+    def test_149_contaduria_label_in_frontend(self):
+        tsx_path = (
+            Path(__file__).parents[2]
+            / "graduate_intelligence_platform"
+            / "frontend"
+            / "src"
+            / "pages"
+            / "ObservatorioStorytelling.tsx"
+        )
+        source = tsx_path.read_text()
+        assert "Contadur" in source, "Contaduría label missing from ObservatorioStorytelling.tsx"

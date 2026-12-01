@@ -290,7 +290,8 @@ _DOMAIN_BUCKETS: Dict[str, List[str]] = {
     "criminologia": ["criminologia", "criminalistica", "policia", "fiscal", "penal",
                      "victimologia", "derecho penal", "investigacion criminal"],
     "finanzas": ["finanzas", "contabilidad", "financiero", "tesoreria", "presupuesto",
-                 "auditoria", "tributario"],
+                 "auditoria", "tributario", "contaduria", "contador",
+                 "revisor fiscal", "nomina", "costos", "niif", "ifrs"],
     "sst": ["seguridad y salud", "sst", "sg-sst", "hse", "higiene industrial",
             "salud ocupacional", "medicina del trabajo", "riesgo laboral",
             "accidente laboral", "enfermedad laboral", "copasst", "brigadista",
@@ -359,6 +360,10 @@ def _infer_domain(text: str, program_name: str = "") -> str:
                      "administracion sst", "administracion de la seguridad")
     if any(kw in name_n for kw in _SST_OVERRIDE):
         return "sst"
+    _FINANZAS_OVERRIDE = ("contaduria publica", "contaduria p_blica",
+                          "contador publico", "contabilidad publica")
+    if any(kw in name_n for kw in _FINANZAS_OVERRIDE):
+        return "finanzas"
     _MKT_OVERRIDE = ("marketing digital", "marketing comercial", "mercadeo digital",
                      "mercadeo y publicidad", "marketing y publicidad")
     if any(kw in name_n for kw in _MKT_OVERRIDE):
@@ -536,6 +541,11 @@ SKILLS_LOOKUP: List[str] = [
     "finanzas", "contabilidad", "financiero",
     "tesoreria", "presupuesto", "auditoria", "tributario",
     "estados financieros", "niif", "ifrs",
+    "revisor fiscal", "revisoría fiscal",
+    "impuestos", "renta", "nomina", "costos",
+    "conciliacion bancaria", "control interno",
+    "siigo", "world office", "helisa", "alegra",
+    "contaduria", "contador publico",
     # --- Management / Strategy ---
     "gestion", "gerencia", "administracion",
     "estrategia", "planeacion estrategica",
@@ -1000,6 +1010,31 @@ SKILL_ALIASES: Dict[str, str] = {
     "primeros auxilios basicos":             "primeros auxilios",
     "trabajo altura":                        "trabajo en alturas",
     "alturas":                               "trabajo en alturas",
+    # --- Finanzas / Contaduría ---
+    "international financial reporting standards": "ifrs",
+    "normas internacionales de informacion financiera": "niif",
+    "revisor fiscal":                        "revisoría fiscal",
+    "revisoría":                             "revisoría fiscal",
+    "conciliacion":                          "conciliacion bancaria",
+    "conciliaciones":                        "conciliacion bancaria",
+    "siif":                                  "control interno",
+    "world office":                          "world office",
+    "software contable":                     "siigo",
+    "impuesto sobre la renta":               "renta",
+    "impuesto de renta":                     "renta",
+    "declaracion de renta":                  "renta",
+    "nomina electronica":                    "nomina",
+    "liquidacion de nomina":                 "nomina",
+    "costos y gastos":                       "costos",
+    "contabilidad de costos":                "costos",
+    "estados de resultados":                 "estados financieros",
+    "balance general":                       "estados financieros",
+    "estado de situacion financiera":        "estados financieros",
+    "dian":                                  "impuestos",
+    "tributacion":                           "tributario",
+    "impuesto al valor agregado":            "impuestos",
+    "iva":                                   "impuestos",
+    "retencion en la fuente":                "impuestos",
 }
 
 # Pre-normalise the lookup list once at import time; skip excluded tokens.
