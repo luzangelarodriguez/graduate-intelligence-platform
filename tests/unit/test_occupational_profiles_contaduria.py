@@ -653,3 +653,123 @@ class TestPrograma149Presencia:
         )
         source = tsx_path.read_text()
         assert "Contadur" in source, "Contaduría label missing from ObservatorioStorytelling.tsx"
+
+
+# ---------------------------------------------------------------------------
+# TestContaduriaSkillsIntegrity — alias/lookup collision guard for programa 149
+# ---------------------------------------------------------------------------
+
+class TestContaduriaSkillsIntegrity:
+    """
+    Guards the contaduría vocabulary added in PR #163 against two regressions:
+
+    1. Alias key / SKILLS_LOOKUP collision: no contaduría alias key may duplicate
+       a canonical SKILLS_LOOKUP term (test_no_alias_key_duplicates_canonical_in_lookup
+       already covers this globally; here we pin the specific contaduría terms so a
+       refactor that reintroduces a collision is immediately visible).
+
+    2. `renta` false positive: `renta` (removed from SKILLS_LOOKUP) must NOT match
+       job ads that use "renta" in a non-accounting sense (vehicle rental, etc.).
+       `impuesto de renta` is the canonical; alias phrases must still work.
+
+    3. Short-term boundary protection: `iva` and `dian` (alias keys ≤5 chars) must
+       be in `_SHORT_ALIAS_TERMS` (word-boundary protected).
+    """
+
+    # ── 1. Contaduría-specific alias key vs SKILLS_LOOKUP collision guard ────
+
+    _CONTADURIA_ALIAS_KEYS = [
+        "revisoría",
+        "conciliacion",
+        "conciliaciones",
+        "siif",
+        "software contable",
+        "impuesto sobre la renta",
+        "declaracion de renta",
+        "nomina electronica",
+        "liquidacion de nomina",
+        "costos y gastos",
+        "contabilidad de costos",
+        "estados de resultados",
+        "balance general",
+        "estado de situacion financiera",
+        "dian",
+        "tributacion",
+        "impuesto al valor agregado",
+        "iva",
+        "retencion en la fuente",
+        "international financial reporting standards",
+        "normas internacionales de informacion financiera",
+    ]
+
+    def test_contaduria_alias_keys_not_in_skills_lookup(self):
+        """No contaduría alias key may appear as a canonical in SKILLS_LOOKUP."""
+        from ml.academic_relevance_engine import SKILL_ALIASES, SKILLS_LOOKUP, _normalize
+
+        lookup_norm = {_normalize(s) for s in SKILLS_LOOKUP}
+        collisions = [
+            key for key in self._CONTADURIA_ALIAS_KEYS
+            if _normalize(key) in lookup_norm
+        ]
+        assert not collisions, (
+            "Contaduría alias keys that duplicate SKILLS_LOOKUP entries "
+            f"(remove from SKILL_ALIASES or from SKILLS_LOOKUP): {collisions}"
+        )
+
+    def test_renta_not_in_skills_lookup(self):
+        """'renta' must not be a standalone canonical to prevent false positives
+        in job ads like 'renta de vehículos'. Use 'impuesto de renta' instead."""
+        from ml.academic_relevance_engine import SKILLS_LOOKUP, _normalize
+        assert _normalize("renta") not in {_normalize(s) for s in SKILLS_LOOKUP}, (
+            "'renta' is a standalone SKILLS_LOOKUP entry — it causes false positives "
+            "in job ads (e.g. 'renta de vehículos'). Use 'impuesto de renta' as canonical."
+        )
+
+    def test_impuesto_de_renta_in_skills_lookup(self):
+        """'impuesto de renta' must be the canonical SKILLS_LOOKUP entry."""
+        from ml.academic_relevance_engine import SKILLS_LOOKUP, _normalize
+        assert _normalize("impuesto de renta") in {_normalize(s) for s in SKILLS_LOOKUP}
+
+    # ── 2. False positive prevention ────────────────────────────────────────
+
+    @pytest.mark.parametrize("text", [
+        "renta de vehiculos pick up",
+        "empresa de renta de equipos de construccion",
+        "analista de arrendamientos y rentas",
+        "renta de maquinaria pesada",
+    ])
+    def test_renta_vehicular_no_false_positive(self, text):
+        """Job ads about vehicle/equipment rental must not yield 'impuesto de renta'."""
+        from ml.academic_relevance_engine import extract_skills_by_lookup
+        result = extract_skills_by_lookup(text)
+        assert "impuesto de renta" not in result, (
+            f"False positive 'impuesto de renta' extracted from: {text!r}"
+        )
+
+    # ── 3. True positive: alias phrases still map to canonical ──────────────
+
+    @pytest.mark.parametrize("text,expected_skill", [
+        ("analista de impuesto de renta personas naturales", "impuesto de renta"),
+        ("declaracion de renta personas juridicas",          "impuesto de renta"),
+        ("impuesto sobre la renta sociedades",               "impuesto de renta"),
+        ("analista de impuestos dian colombia",              "impuestos"),
+        ("gestion de iva y facturacion electronica",         "impuestos"),
+    ])
+    def test_contaduria_alias_true_positive(self, text, expected_skill):
+        """Contaduría alias phrases must resolve to their canonical skill."""
+        from ml.academic_relevance_engine import extract_skills_by_lookup
+        result = extract_skills_by_lookup(text)
+        assert expected_skill in result, (
+            f"Expected skill {expected_skill!r} not found in {result} for: {text!r}"
+        )
+
+    # ── 4. Short alias terms have word-boundary protection ──────────────────
+
+    @pytest.mark.parametrize("term", ["iva", "dian"])
+    def test_short_contaduria_alias_has_boundary_pattern(self, term):
+        """Short alias keys (≤5 chars) must be in _SHORT_ALIAS_TERMS (word-boundary regex)."""
+        from ml.academic_relevance_engine import _SHORT_ALIAS_TERMS, _normalize
+        assert _normalize(term) in _SHORT_ALIAS_TERMS, (
+            f"Short alias key {term!r} is missing from _SHORT_ALIAS_TERMS — "
+            "it needs word-boundary protection to avoid substring false positives."
+        )
