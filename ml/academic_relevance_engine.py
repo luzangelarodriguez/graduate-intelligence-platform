@@ -960,100 +960,6 @@ _SHORT_ALIAS_TERMS: Dict[str, re.Pattern] = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Job text cleaning — strip portal boilerplate before skill extraction
-# ---------------------------------------------------------------------------
-
-# "Ofertas similares" / "Empleos similares" start unrelated portal sections;
-# truncate the text at the first occurrence so their job-title list (which can
-# contain skills like "neuropsicólogo") is never analysed as the current job.
-_SECTION_CUT_RE = re.compile(
-    r"(?:ofertas?\s+similares?|empleos?\s+similares?)[\s\S]*$",
-    re.IGNORECASE,
-)
-
-# Lines that are portal UI elements (sharing buttons, salary widget, apply
-# button, job-alert subscription, …).  Any line matching one of these is
-# dropped entirely; "comparte esta oferta con tu familia" is the most
-# frequent source of the false "familia y comunidad" skill.
-_PORTAL_LINE_RE = re.compile(
-    r"(?:"
-    r"alertas?\s+de\s+empleo"
-    r"|media\s+salarial"
-    r"|compartir\s+esta\s+oferta"
-    r"|comparte\s+(?:esta\s+oferta|con\s+tu)"
-    r"|post[uú]late"
-    r"|ver\s+salario"
-    r")",
-    re.IGNORECASE,
-)
-
-# Sentences that contain data-consent boilerplate.  The pattern matches from
-# the start of the sentence (no prior `.` or `\n`) through the trigger to the
-# end of the sentence (next `.` or `\n`, optional).  This removes the clause
-# without touching legitimate "protección de datos" skill mentions that appear
-# in content sentences containing none of these triggers.
-_CONSENT_SENTENCE_RE = re.compile(
-    r"[^.\n]*(?:"
-    r"autorizo\s+el\s+tratamiento\s+de\s+(?:mis\s+)?datos"
-    r"|al\s+postularme\s+autorizo"
-    r"|al\s+aplicar\s+(?:a\s+esta\s+oferta\s+)?autorizo"
-    r"|habeas\s+data"
-    r"|ley\s+(?:estatutaria\s+)?1581\s+de\s+2012"
-    r"|decreto\s+1377\s+de\s+2013"
-    r"|tratamiento\s+de\s+mis\s+datos\s+personales"
-    r")[^.\n]*\.?",
-    re.IGNORECASE,
-)
-
-# Dotted company legal-form abbreviations (S.A.S., S.A., Ltda.).
-# Plain "SAS" (the statistical-software skill) is NOT matched: the patterns
-# require literal dots, so "analista SAS" and "SAS Enterprise" survive.
-_LEGAL_DOTTED_RE = re.compile(
-    r"\bS\.A\.S\.?\b|\bS\.A\.(?=[^a-zA-Z]|$)|\bLtda\.?\b",
-    re.IGNORECASE,
-)
-
-
-def clean_job_text(text: str) -> str:
-    """Strip portal boilerplate and consent noise from job ad text.
-
-    Removes:
-    - Portal section headers + everything that follows ("Ofertas similares",
-      "Empleos similares") — eliminates related-job sidebars that inject
-      unrelated skills such as "neuropsicólogo".
-    - Lines containing one-line portal UI elements: "Alerta de empleo",
-      "Media salarial", "Compartir esta oferta", "Comparte esta oferta con
-      tu…" (source of false "familia y comunidad"), "Postúlate", etc.
-    - Sentences containing data-consent boilerplate: "autorizo el tratamiento
-      de mis datos personales", "habeas data", "ley 1581 de 2012", etc.
-      (source of false "protección de datos y privacidad").
-    - Dotted company legal-form suffixes S.A.S., S.A., Ltda. — but NOT
-      plain "SAS" (the stats tool), so "analista SAS" / "SAS Enterprise"
-      survive and are detected correctly.
-
-    Does NOT strip "protección de datos" or "privacidad" appearing in
-    genuine job requirements such as "Oficial de protección de datos y
-    privacidad", because those sentences contain none of the consent triggers.
-    """
-    if not text:
-        return text
-    # 1. Truncate at portal "Ofertas/Empleos similares" section headers.
-    text = _SECTION_CUT_RE.sub("", text)
-    # 2. Drop lines that are purely portal UI widgets or sharing prompts.
-    lines = text.split("\n")
-    lines = [ln for ln in lines if not _PORTAL_LINE_RE.search(ln)]
-    text = "\n".join(lines)
-    # 3. Remove consent/privacy boilerplate sentences.
-    text = _CONSENT_SENTENCE_RE.sub(" ", text)
-    # 4. Strip dotted legal-form abbreviations.
-    text = _LEGAL_DOTTED_RE.sub(" ", text)
-    # 5. Normalise residual whitespace.
-    text = re.sub(r"[ \t]{2,}", " ", text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()
-
-
 def extract_skills_by_lookup(text: str) -> List[str]:
     """
     Lookup of SKILLS_LOOKUP terms in normalised text.
@@ -1311,7 +1217,7 @@ def load_jobs(conn) -> List[JobProfile]:
         # Use full description (up to 3000 chars) so inline keyword extraction
         # covers complete job postings from Elempleo, even when empleo_skills
         # is empty or has ID-mismatch issues.
-        raw_desc = clean_job_text((row["description"] or "")[:3000])
+        raw_desc = (row["description"] or "")[:3000]
         text = " ".join(filter(None, [
             title_raw,
             raw_desc,
