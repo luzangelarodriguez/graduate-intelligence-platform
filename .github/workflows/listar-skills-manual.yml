@@ -1,0 +1,75 @@
+name: Listar Skills Programa (Manual)
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "Listar Skills Programa (Manual)" → Run workflow.
+#
+# Diagnóstico de SOLO LECTURA: lista todas las skills del programa.
+#   - Filas totales, asignaturas distintas, skills distintas.
+#   - Skills por frecuencia desc + tipo_skill + n asignaturas.
+#   - Por asignatura: id, nombre y conteo de skills.
+#
+# Ningún INSERT / UPDATE / DELETE / DDL se ejecuta.
+
+on:
+  workflow_dispatch:
+    inputs:
+      program_id:
+        description: "specialization_id del programa (entero positivo)"
+        required: true
+        type: string
+
+jobs:
+  listar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUNBUFFERED: "1"
+      DIAG_PROGRAM_ID: ${{ github.event.inputs.program_id }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Validate program_id
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! [[ "$DIAG_PROGRAM_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "ERROR: program_id debe ser un entero positivo (recibido: '$DIAG_PROGRAM_ID')" >&2
+            exit 1
+          fi
+          echo "program_id validado: $DIAG_PROGRAM_ID"
+
+      - name: Run listar-skills
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          python scripts/diag/listar_skills_programa.py 2>&1 \
+            | tee /tmp/listar_skills.txt
+
+          # Verificar que el modo declarado es read-only.
+          if ! grep -qF "Mode: read-only" /tmp/listar_skills.txt; then
+            echo "ERROR: modo esperado 'Mode: read-only' no encontrado en la salida." >&2
+            head -20 /tmp/listar_skills.txt >&2
+            exit 1
+          fi
+          echo "Mode check OK: 'Mode: read-only' confirmado."
+
+      - name: Upload skills report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: listar-skills-${{ github.event.inputs.program_id }}-${{ github.run_id }}
+          path: /tmp/listar_skills.txt
+          retention-days: 30
+          if-no-files-found: warn
