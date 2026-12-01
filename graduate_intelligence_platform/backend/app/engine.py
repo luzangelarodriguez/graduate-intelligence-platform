@@ -1023,6 +1023,59 @@ def infer_skill_category(name: str) -> str:
     return "technical"
 
 
+# ---------------------------------------------------------------------------
+# Job text cleaning — strip portal boilerplate before skill extraction
+# (Local copy; cannot import from ml/ due to backend sys.path constraints.)
+# ---------------------------------------------------------------------------
+
+_BE_SECTION_CUT_RE = re.compile(
+    r"(?:ofertas?\s+similares?|empleos?\s+similares?)[\s\S]*$",
+    re.IGNORECASE,
+)
+_BE_PORTAL_LINE_RE = re.compile(
+    r"(?:"
+    r"alertas?\s+de\s+empleo"
+    r"|media\s+salarial"
+    r"|compartir\s+esta\s+oferta"
+    r"|comparte\s+(?:esta\s+oferta|con\s+tu)"
+    r"|post[uú]late"
+    r"|ver\s+salario"
+    r")",
+    re.IGNORECASE,
+)
+_BE_CONSENT_SENTENCE_RE = re.compile(
+    r"[^.\n]*(?:"
+    r"autorizo\s+el\s+tratamiento\s+de\s+(?:mis\s+)?datos"
+    r"|al\s+postularme\s+autorizo"
+    r"|al\s+aplicar\s+(?:a\s+esta\s+oferta\s+)?autorizo"
+    r"|habeas\s+data"
+    r"|ley\s+(?:estatutaria\s+)?1581\s+de\s+2012"
+    r"|decreto\s+1377\s+de\s+2013"
+    r"|tratamiento\s+de\s+mis\s+datos\s+personales"
+    r")[^.\n]*\.?",
+    re.IGNORECASE,
+)
+_BE_LEGAL_DOTTED_RE = re.compile(
+    r"\bS\.A\.S\.?\b|\bS\.A\.(?=[^a-zA-Z]|$)|\bLtda\.?\b",
+    re.IGNORECASE,
+)
+
+
+def clean_job_text(text: str) -> str:
+    """Strip portal boilerplate and consent noise from job ad text before skill extraction."""
+    if not text:
+        return text
+    text = _BE_SECTION_CUT_RE.sub("", text)
+    lines = text.split("\n")
+    lines = [ln for ln in lines if not _BE_PORTAL_LINE_RE.search(ln)]
+    text = "\n".join(lines)
+    text = _BE_CONSENT_SENTENCE_RE.sub(" ", text)
+    text = _BE_LEGAL_DOTTED_RE.sub(" ", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
 def extract_skills_from_text(text: str) -> List[Dict[str, Any]]:
     normalized = normalize_text(text)
     found: List[Dict[str, Any]] = []
@@ -1068,7 +1121,7 @@ def extract_skills_from_text(text: str) -> List[Dict[str, Any]]:
 
 
 def job_skill_relations(job: Dict[str, Any]) -> List[Dict[str, Any]]:
-    text = f"{job.get('title', '')} {job.get('description', '')}"
+    text = f"{job.get('title', '')} {clean_job_text(job.get('description', '') or '')}"
     relations: List[Dict[str, Any]] = []
     for skill in extract_skills_from_text(text):
         relations.append(
@@ -1190,7 +1243,7 @@ def program_skill_counts(program: Dict[str, Any]) -> Counter:
 def market_skill_counts(jobs: Sequence[Dict[str, Any]]) -> Counter:
     counts = Counter()
     for job in jobs:
-        skills = extract_skills_from_text(f"{job.get('title', '')} {job.get('description', '')}")
+        skills = extract_skills_from_text(f"{job.get('title', '')} {clean_job_text(job.get('description', '') or '')}")
         for skill in skills:
             counts[skill["name"]] += 1
     return counts
@@ -1211,7 +1264,7 @@ def job_age_months(job: Dict[str, Any]) -> Optional[float]:
 def market_skill_trends(jobs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     skill_stats: Dict[str, Dict[str, Any]] = {}
     for job in jobs:
-        skills = extract_skills_from_text(f"{job.get('title', '')} {job.get('description', '')}")
+        skills = extract_skills_from_text(f"{job.get('title', '')} {clean_job_text(job.get('description', '') or '')}")
         age = job_age_months(job)
         recent_weight = 1.0
         if age is not None:
@@ -1337,7 +1390,7 @@ def domain_skill_weight(skill: str, domain: str) -> float:
 
 def job_relevance_score(program: Dict[str, Any], job: Dict[str, Any]) -> Dict[str, Any]:
     domain = program_domain(program)
-    extracted = extract_skills_from_text(f"{job.get('title', '')} {job.get('description', '')}")
+    extracted = extract_skills_from_text(f"{job.get('title', '')} {clean_job_text(job.get('description', '') or '')}")
     job_domain = infer_job_domain(
         job.get("title"),
         source=job.get("source"),
@@ -1401,7 +1454,7 @@ def skill_evidence_from_jobs(jobs: Sequence[Dict[str, Any]], domain: str) -> Dic
         recency = 1.0
         if age is not None:
             recency = max(0.2, 1.25 - min(age / 12.0, 1.1))
-        skills = extract_skills_from_text(f"{job.get('title', '')} {job.get('description', '')}")
+        skills = extract_skills_from_text(f"{job.get('title', '')} {clean_job_text(job.get('description', '') or '')}")
         for skill in skills:
             skill_name = skill["name"]
             if allowed and normalize_text(skill_name) not in allowed and domain == "law":
@@ -1683,7 +1736,7 @@ def graduate_job_matches(graduate: Dict[str, Any], jobs: Sequence[Dict[str, Any]
     graduate_skills = as_skill_names(graduate.get("skills") or [])
     ranked: List[Dict[str, Any]] = []
     for job in jobs:
-        job_skills = as_skill_names(extract_skills_from_text(f"{job.get('title', '')} {job.get('description', '')}"))
+        job_skills = as_skill_names(extract_skills_from_text(f"{job.get('title', '')} {clean_job_text(job.get('description', '') or '')}"))
         overlap = weighted_overlap(graduate_skills, job_skills)
         ranked.append(
             {
