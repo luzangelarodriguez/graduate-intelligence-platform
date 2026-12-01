@@ -145,12 +145,12 @@ def build_search_sql(
         key = f"pat{i}"
         if use_unaccent:
             programa_parts.append(
-                f"unaccent(nombre_programa) ILIKE unaccent(%%({key})s)"
+                f"unaccent(nombre_programa) ILIKE unaccent(%({key})s)"
             )
             params[key] = f"%{pat}%"
         else:
             norm = _accent_to_wildcard(pat)
-            programa_parts.append(f"nombre_programa ILIKE %%({key})s")
+            programa_parts.append(f"nombre_programa ILIKE %({key})s")
             params[key] = f"%{norm}%"
 
     if not programa_parts:
