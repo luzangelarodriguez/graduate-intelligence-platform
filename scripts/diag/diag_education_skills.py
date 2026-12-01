@@ -39,7 +39,6 @@ from ml.academic_relevance_engine import (  # noqa: E402
     SKILLS_LOOKUP,
     _infer_domain,
     _normalize,
-    clean_job_text,
     connect,
     extract_skills_by_lookup,
 )
@@ -204,7 +203,7 @@ def main() -> None:
         with_skill = [
             (t, d)
             for t, d in vacantes
-            if extract_skills_by_lookup(f"{t} {clean_job_text(d)}")
+            if extract_skills_by_lookup(f"{t} {d}")
         ]
         print(f"  Con ≥1 skill: {len(with_skill)} / {len(vacantes)}")
         pct = len(with_skill) / len(vacantes) * 100 if vacantes else 0
@@ -214,7 +213,7 @@ def main() -> None:
         print("\n[3] Top 40 skills más frecuentes en vacantes education:")
         skill_counter: Counter = Counter()
         for t, d in vacantes:
-            for s in extract_skills_by_lookup(f"{t} {clean_job_text(d)}"):
+            for s in extract_skills_by_lookup(f"{t} {d}"):
                 skill_counter[s] += 1
         for rank, (skill, cnt) in enumerate(skill_counter.most_common(40), 1):
             print(f"  {rank:>2}. {skill:<50}  {cnt:>4} vacantes")
@@ -224,7 +223,7 @@ def main() -> None:
         keep_norm = {_normalize(s): s for s in keep_skills}
         keep_counter: Counter = Counter()
         for t, d in vacantes:
-            found = extract_skills_by_lookup(f"{t} {clean_job_text(d)}")
+            found = extract_skills_by_lookup(f"{t} {d}")
             found_norm = {_normalize(s) for s in found}
             for kn in keep_norm:
                 if kn in found_norm:
