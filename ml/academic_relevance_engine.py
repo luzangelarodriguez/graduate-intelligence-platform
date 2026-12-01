@@ -1013,12 +1013,10 @@ SKILL_ALIASES: Dict[str, str] = {
     # --- Finanzas / Contaduría ---
     "international financial reporting standards": "ifrs",
     "normas internacionales de informacion financiera": "niif",
-    "revisor fiscal":                        "revisoría fiscal",
     "revisoría":                             "revisoría fiscal",
     "conciliacion":                          "conciliacion bancaria",
     "conciliaciones":                        "conciliacion bancaria",
     "siif":                                  "control interno",
-    "world office":                          "world office",
     "software contable":                     "siigo",
     "impuesto sobre la renta":               "renta",
     "impuesto de renta":                     "renta",
