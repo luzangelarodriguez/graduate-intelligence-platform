@@ -168,21 +168,29 @@ FALLBACK_QUERIES: dict[str, list[str]] = {
     ],
     "sst": [
         "coordinador sst",
-        "coordinador hseq",
-        "profesional en seguridad y salud en el trabajo",
-        "inspector hse",
-        "inspector hseq",
-        "supervisor de seguridad industrial",
-        "lider hseq",
-        "higienista ocupacional",
-        "especialista en ergonomia",
-        "auditor sg-sst",
-        "asesor arl",
-        "instructor de seguridad industrial",
+        "profesional sst",
+        "analista sst",
+        "inspector de seguridad",
+        "tecnico sst",
+        "gestor hse",
+        "asesor sst",
+        "director hse",
+        "medico del trabajo",
+    ],
+    "finanzas": [
+        "contador publico",
+        "auxiliar contable",
+        "analista contable",
+        "revisor fiscal",
+        "auditor",
+        "analista de impuestos",
+        "analista de costos",
+        "coordinador contable",
+        "jefe de contabilidad",
     ],
 }
 
-DEFAULT_DOMAINS = ["data_analytics", "artificial_intelligence", "criminology", "cybersecurity", "education", "project_management", "software", "software_engineering", "marketing_commercial", "negocios_internacionales", "sst"]
+DEFAULT_DOMAINS = ["data_analytics", "artificial_intelligence", "criminology", "cybersecurity", "education", "project_management", "software", "software_engineering", "marketing_commercial", "negocios_internacionales", "sst", "finanzas"]
 
 
 # ---------------------------------------------------------------------------

@@ -175,10 +175,11 @@ def test_compatibility_snapshot_additions_only() -> None:
             f"Compatibility entries removed for '{domain}': {old_set - cur_set}"
         )
 
-    # Only allowed additions (negocios_internacionales) in changed domains
+    # Only allowed additions (negocios_internacionales + sst domain from programa-150)
     expected_additions = {
         "gestion": {"negocios_internacionales"},
         "project_management": {"negocios_internacionales"},
+        "sst": {"sst"},
     }
     for domain, cur_set in current.items():
         old_set = baseline.get(domain, set())
