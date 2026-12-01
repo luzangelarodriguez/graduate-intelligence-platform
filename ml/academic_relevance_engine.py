@@ -291,6 +291,10 @@ _DOMAIN_BUCKETS: Dict[str, List[str]] = {
                      "victimologia", "derecho penal", "investigacion criminal"],
     "finanzas": ["finanzas", "contabilidad", "financiero", "tesoreria", "presupuesto",
                  "auditoria", "tributario"],
+    "sst": ["seguridad y salud", "sst", "sg-sst", "hse", "higiene industrial",
+            "salud ocupacional", "medicina del trabajo", "riesgo laboral",
+            "accidente laboral", "enfermedad laboral", "copasst", "brigadista",
+            "emergencia", "evacuacion", "arl", "eps", "sistema de gestion"],
     "project_management": ["proyecto", "project manager", "pmo", "scrum", "agile",
                             "kanban", "pmbok", "pmp", "planificacion", "gestion de proyectos",
                             "prince2", "ipma", "iso 21500", "valor ganado", "riesgo proyecto",
@@ -350,6 +354,11 @@ def _infer_domain(text: str, program_name: str = "") -> str:
     _PM_OVERRIDE = ("proyecto", "project manager", "pmo", "scrum master", "agile coach")
     if any(kw in name_n for kw in _PM_OVERRIDE):
         return "project_management"
+    _SST_OVERRIDE = ("seguridad y salud en el trabajo", "sg-sst", "sgsst",
+                     "salud ocupacional", "higiene industrial",
+                     "administracion sst", "administracion de la seguridad")
+    if any(kw in name_n for kw in _SST_OVERRIDE):
+        return "sst"
     _MKT_OVERRIDE = ("marketing digital", "marketing comercial", "mercadeo digital",
                      "mercadeo y publicidad", "marketing y publicidad")
     if any(kw in name_n for kw in _MKT_OVERRIDE):
@@ -380,6 +389,7 @@ _COMPATIBLE_DOMAINS: Dict[str, set] = {
     "criminologia": {"criminologia"},
     "education":    {"education"},
     "finanzas": {"finanzas"},
+    "sst":      {"sst"},
     "project_management": {"project_management", "gestion", "negocios_internacionales"},
     "negocios_internacionales": {"negocios_internacionales", "gestion"},
     # "general" removed from marketing_commercial: unclassified jobs (B2B, BI,
@@ -712,6 +722,47 @@ SKILLS_LOOKUP: List[str] = [
     "innovacion educativa", "investigacion educativa", "neuroeducacion",
     "competencias digitales", "tic en educacion infantil", "nutricion",
     "higiene", "habitos saludables", "promocion de la salud",
+    # --- SST (programa 150) ---
+    "seguridad y salud en el trabajo",
+    "sistema de gestion de seguridad y salud en el trabajo",
+    "sg-sst",
+    "sgsst",
+    "salud ocupacional",
+    "higiene industrial",
+    "seguridad industrial",
+    "medicina del trabajo",
+    "medicina laboral",
+    "riesgo laboral",
+    "gestion del riesgo",
+    "identificacion de peligros",
+    "valoracion de riesgos",
+    "matriz de riesgos",
+    "matriz ipvr",
+    "copasst",
+    "comite paritario",
+    "brigadista",
+    "brigada de emergencia",
+    "plan de emergencia",
+    "plan de evacuacion",
+    "simulacro",
+    "accidente de trabajo",
+    "enfermedad laboral",
+    "investigacion de accidentes",
+    "indicadores sst",
+    "arl",
+    "eps",
+    "reglamento de higiene",
+    "reglamento de seguridad",
+    "inspeccion de seguridad",
+    "inspeccion de puestos de trabajo",
+    "ergonomia",
+    "pausas activas",
+    "examenes medicos ocupacionales",
+    "programa de vigilancia epidemiologica",
+    "auditoria sst",
+    "hse",
+    "primeros auxilios",
+    "trabajo en alturas",
 ]
 
 # Single-character and noise tokens that must never be treated as skills.
@@ -928,6 +979,27 @@ SKILL_ALIASES: Dict[str, str] = {
     "formative assessment":           "evaluacion formativa",
     # educacion inclusiva
     "inclusive education":            "educacion inclusiva",
+    # --- SST ---
+    "sst":                                   "sistema de gestion de seguridad y salud en el trabajo",
+    "seguridad y salud":                     "seguridad y salud en el trabajo",
+    "salud y seguridad":                     "seguridad y salud en el trabajo",
+    "hseq":                                  "hse",
+    "higiene ocupacional":                   "higiene industrial",
+    "medicina ocupacional":                  "medicina del trabajo",
+    "riesgo":                                "riesgo laboral",
+    "peligro":                               "identificacion de peligros",
+    "iper":                                  "matriz ipvr",
+    "ipvr":                                  "matriz ipvr",
+    "comite pariterio":                      "copasst",
+    "brigada":                               "brigada de emergencia",
+    "emergencias":                           "plan de emergencia",
+    "at":                                    "accidente de trabajo",
+    "incidente":                             "accidente de trabajo",
+    "investigacion de incidentes":           "investigacion de accidentes",
+    "auditoria hse":                         "auditoria sst",
+    "primeros auxilios basicos":             "primeros auxilios",
+    "trabajo altura":                        "trabajo en alturas",
+    "alturas":                               "trabajo en alturas",
 }
 
 # Pre-normalise the lookup list once at import time; skip excluded tokens.
