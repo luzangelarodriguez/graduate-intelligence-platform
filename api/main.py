@@ -708,6 +708,8 @@ def related_universities(program_id: int) -> dict[str, Any]:
                        OR m.nombre_programa ILIKE '%pedagog_a infantil%'
                        OR m.nombre_programa ILIKE '%licenciatura%infantil%'
                        OR m.nombre_programa ILIKE '%licenciatura%preescolar%')""",
+            149: """WHERE (m.nombre_programa ILIKE '%contadur_a%p_blica%'
+                       OR m.nombre_programa ILIKE '%contadur_a%')""",
             150: """WHERE (m.nombre_programa ILIKE '%administraci_n%seguridad%salud%trabajo%'
                        OR m.nombre_programa ILIKE '%seguridad%salud%trabajo%'
                        OR m.nombre_programa ILIKE '%sg-sst%'
@@ -822,6 +824,8 @@ def oferta_demanda(program_id: int) -> dict[str, Any]:
                        OR m.nombre_programa ILIKE '%pedagog_a infantil%'
                        OR m.nombre_programa ILIKE '%licenciatura%infantil%'
                        OR m.nombre_programa ILIKE '%licenciatura%preescolar%')""",
+            149: """WHERE (m.nombre_programa ILIKE '%contadur_a%p_blica%'
+                       OR m.nombre_programa ILIKE '%contadur_a%')""",
             150: """WHERE (m.nombre_programa ILIKE '%administraci_n%seguridad%salud%trabajo%'
                        OR m.nombre_programa ILIKE '%seguridad%salud%trabajo%'
                        OR m.nombre_programa ILIKE '%sg-sst%'
