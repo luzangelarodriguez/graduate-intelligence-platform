@@ -1,0 +1,64 @@
+name: SNIES Búsqueda Programas (Manual)
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "SNIES Búsqueda Programas (Manual)" → Run workflow.
+#
+# Búsqueda de SOLO LECTURA en snies_estadisticas_programa:
+#   - IES: UNIR / Internacional de La Rioja
+#   - nombre_programa ILIKE cualquiera de los patrones recibidos
+#
+# Ningún INSERT / UPDATE / DELETE / DDL se ejecuta.
+
+on:
+  workflow_dispatch:
+    inputs:
+      patrones:
+        description: "Patrones separados por coma para filtrar nombre_programa"
+        required: false
+        default: "contadur,seguridad,salud en el trabajo"
+        type: string
+
+jobs:
+  buscar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUNBUFFERED: "1"
+      SNIES_PATRONES: ${{ github.event.inputs.patrones }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run SNIES búsqueda
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          python scripts/diag/snies_buscar_programas.py 2>&1 | tee /tmp/snies_buscar.txt
+
+          # Verificar que el modo declarado es read-only.
+          if ! grep -qF "Mode: read-only" /tmp/snies_buscar.txt; then
+            echo "ERROR: modo esperado 'Mode: read-only' no encontrado en la salida." >&2
+            head -20 /tmp/snies_buscar.txt >&2
+            exit 1
+          fi
+          echo "Mode check OK: 'Mode: read-only' confirmado."
+
+      - name: Upload search report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snies-buscar-${{ github.run_id }}
+          path: /tmp/snies_buscar.txt
+          retention-days: 30
+          if-no-files-found: warn
