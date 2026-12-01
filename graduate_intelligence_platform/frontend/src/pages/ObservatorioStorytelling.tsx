@@ -136,6 +136,7 @@ const PROGRAMS = [
   { id: 109, label: 'Ingeniería Informática',           nombre: 'Ingeniería Informática',                             creditos: null, duracion: '4', periodicidad: 'Semestral' },
   { id: 146, label: 'Marketing y Publicidad',           nombre: 'Pregrado en Marketing y Publicidad',                creditos: null, duracion: '5', periodicidad: 'Semestral' },
   { id: 147, label: 'Negocios Internacionales',         nombre: 'Pregrado en Negocios Internacionales',              creditos: null, duracion: '5', periodicidad: 'Semestral' },
+  { id: 148, label: 'Educación Infantil',               nombre: 'Pregrado en Educación Infantil',                    creditos: null, duracion: '5', periodicidad: 'Semestral' },
 ];
 
 // ─── Nav items ────────────────────────────────────────────────────────────────
