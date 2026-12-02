@@ -8,6 +8,8 @@ y specialization_id IS NULL; nunca sobrescribe un enlace existente):
     108565 → specialization_id=146  (Negocios Internacionales)
     109257 → specialization_id=147  (Negocios Internacionales)
     109293 → specialization_id=148  (Educación Infantil)
+    108027 → specialization_id=149  (Contaduría Pública)
+    109058 → specialization_id=150  (Administración de la Seguridad y Salud en el Trabajo)
 
     107416 → ya enlazado (id=109); NO se toca.
 
@@ -53,9 +55,11 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 SNIES_MAP: dict[int, int] = {
-    108565: 146,
-    109257: 147,
-    109293: 148,
+    108565: 146,  # Negocios Internacionales
+    109257: 147,  # Negocios Internacionales
+    109293: 148,  # Educación Infantil
+    108027: 149,  # Contaduría Pública
+    109058: 150,  # Administración de la Seguridad y Salud en el Trabajo
 }
 
 NOMBRE_IES_FILTER = "%INTERNACIONAL DE LA RIOJA%"

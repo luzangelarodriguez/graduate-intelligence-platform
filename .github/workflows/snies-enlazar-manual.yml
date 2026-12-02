@@ -9,7 +9,8 @@ name: SNIES Enlazar Programas (Manual)
 #
 # Mapa aplicado (solo filas de UNIR / Internacional de La Rioja
 # con specialization_id IS NULL):
-#   108565 → 146, 109257 → 147, 109293 → 148
+#   108565 → 146, 109257 → 147, 109293 → 148,
+#   108027 → 149, 109058 → 150
 #   (107416 → 109: ya enlazado; no se toca)
 #
 # Guards del script: aborta si algún código afectaría 0 o más de 5 filas.
