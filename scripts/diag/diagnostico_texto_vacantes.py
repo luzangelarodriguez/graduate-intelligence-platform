@@ -1,0 +1,655 @@
+#!/usr/bin/env python3
+"""
+Diagnóstico de SOLO LECTURA — texto de vacantes y cobertura de skills.
+
+Secciones:
+  A. Resumen del programa (n vacantes, labels, histograma scores, densidad skills)
+  B. Tabla por vacante (score desc): job_id, fuente, título, n_skills, n_comunes,
+     n_dominio, score, label
+  C. N-gramas (1-3 palabras) del título+descripción no cubiertos por SKILLS_LOOKUP/
+     ALIASES; top 80 (mín. 3 vacantes); marcados con * si están en microcurrículo
+  D. Boilerplate por fuente (oraciones en >=25%% de vacantes); análisis "protección
+     de datos": disparadores, cuántas vacantes, cuántas solo vía boilerplate,
+     10 ejemplos con 200 chars contexto
+  E. Muestras crudas: 5 descripciones por fuente, 1800 chars, PII enmascarado
+  F. Verificación de límites: vacantes >3000 chars; skills de dominio solo
+     después del char 3000
+
+Uso:
+    python scripts/diag/diagnostico_texto_vacantes.py --program-id 150
+
+Variables de entorno:
+    RAILWAY_DATABASE_URL   Conexión BD (obligatorio)
+    DIAG_PROGRAM_ID        Alternativa a --program-id
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+import unicodedata
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv(ROOT_DIR / ".env.local")
+except ImportError:
+    pass
+
+from ml.academic_relevance_engine import (  # noqa: E402
+    SKILL_ALIASES,
+    SKILLS_LOOKUP,
+    _GENERIC_SKILLS,
+    _count_domain_skills,
+    connect,
+    extract_skills_by_lookup,
+)
+
+
+# ---------------------------------------------------------------------------
+# SQL
+# ---------------------------------------------------------------------------
+
+_SQL_MATCHES = """
+SELECT
+    m.empleo_id,
+    m.job_title,
+    m.company,
+    m.score_match,
+    m.relevance_label,
+    m.skills_en_comun,
+    m.skills_empleo,
+    m.run_id
+FROM ml_program_job_matches m
+WHERE m.especializacion_id = %%(program_id)s
+  AND m.run_id = (
+      SELECT MAX(run_id) FROM ml_program_job_matches
+      WHERE especializacion_id = %%(program_id)s
+  )
+ORDER BY m.score_match DESC NULLS LAST
+"""
+
+_SQL_JOB_EMPLEOS = """
+SELECT
+    e.id::text AS job_id,
+    COALESCE(e.fuente, 'empleos') AS source,
+    COALESCE(e.titulo, '') AS title,
+    TRIM(COALESCE(e.descripcion,'') || ' ' ||
+         COALESCE(e.responsabilidades,'') || ' ' ||
+         COALESCE(e.requisitos,'')) AS full_desc
+FROM empleos e
+WHERE e.id::text = ANY(%(ids)s)
+"""
+
+_SQL_JOB_JOBS = """
+SELECT
+    j.id::text AS job_id,
+    COALESCE(j.source, 'jobs') AS source,
+    COALESCE(j.title, '') AS title,
+    COALESCE(j.description, '') AS full_desc
+FROM jobs j
+WHERE j.id::text = ANY(%(ids)s)
+"""
+
+_SQL_PROGRAM_SKILLS = """
+SELECT DISTINCT ms.skill_normalized
+FROM microcurriculo_skills ms
+JOIN microcurriculos m ON m.id = ms.microcurriculo_id
+WHERE m.specialization_id = %(program_id)s
+  AND ms.skill_normalized IS NOT NULL
+  AND TRIM(ms.skill_normalized) <> ''
+"""
+
+_SQL_TABLE_EXISTS = """
+SELECT EXISTS (
+    SELECT FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = %s
+) AS ok
+"""
+
+
+# ---------------------------------------------------------------------------
+# PII masking (pure function)
+# ---------------------------------------------------------------------------
+
+_RE_EMAIL = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+_RE_PHONE = re.compile(
+    r"(?<!\d)"
+    r"(?:\+\d{1,3}[\s\-.]?)?"
+    r"(?:\(?\d{1,4}\)?[\s\-.]?)?"
+    r"\d{3,4}[\s\-.]?\d{3,4}[\s\-.]?\d{3,4}"
+    r"(?!\d)"
+)
+_RE_URL_PARAM = re.compile(r"https?://[^\s\"'<>]+\?[^\s\"'<>]+")
+_RE_LONG_NUM = re.compile(r"\b\d{7,}\b")
+
+
+def mask_pii(text: str) -> str:
+    """Enmascarar emails, teléfonos, URLs con parámetros y números largos."""
+    text = _RE_EMAIL.sub("[EMAIL]", text)
+    text = _RE_URL_PARAM.sub("[URL]", text)
+    text = _RE_PHONE.sub("[TEL]", text)
+    text = _RE_LONG_NUM.sub("[NUM]", text)
+    return text
+
+
+# ---------------------------------------------------------------------------
+# Normalización y n-gramas (puras)
+# ---------------------------------------------------------------------------
+
+_STOPWORDS = frozenset({
+    "de", "la", "el", "en", "y", "a", "del", "con", "para", "por",
+    "los", "las", "un", "una", "que", "es", "se", "su", "al", "lo",
+    "o", "si", "no", "le", "sus", "muy", "mas", "como", "pero", "ya",
+    "e", "ni", "ante", "bajo", "desde", "durante", "entre", "hacia",
+    "hasta", "mediante", "segun", "sin", "sobre", "tras", "nos",
+    "les", "me", "te", "mi", "tu", "yo", "ella", "este", "esta",
+    "ese", "esa", "ser", "estar", "tener", "hacer", "poder",
+})
+
+
+def _strip_accents(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in nfkd if not unicodedata.combining(c))
+
+
+def _tokenize(text: str) -> list[str]:
+    text = _strip_accents(text.lower())
+    text = re.sub(r"[^a-z0-9\s]", " ", text)
+    return [w for w in text.split() if len(w) > 1 and w not in _STOPWORDS]
+
+
+def normalize_line(text: str) -> str:
+    """Normalizar línea: sin acentos, minúsculas, espacios colapsados."""
+    text = _strip_accents(text.lower().strip())
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s.,;:\-]", " ", text)).strip()
+
+
+def detect_boilerplate(
+    jobs_lines: list[list[str]],
+    min_pct: float = 0.25,
+) -> list[tuple[str, int, float]]:
+    """
+    Dada una lista de trabajos (cada uno = lista de líneas normalizadas),
+    retorna líneas que aparecen en >= min_pct de los trabajos.
+    Returns [(line, count, pct)] ordenado por count desc.
+    """
+    if not jobs_lines:
+        return []
+    n_jobs = len(jobs_lines)
+    line_count: dict[str, int] = {}
+    for lines in jobs_lines:
+        for line in set(lines):
+            if line and len(line) >= 15:
+                line_count[line] = line_count.get(line, 0) + 1
+    result = [
+        (line, count, count / n_jobs)
+        for line, count in line_count.items()
+        if count >= max(2, int(min_pct * n_jobs))
+    ]
+    result.sort(key=lambda t: (-t[1], t[0]))
+    return result
+
+
+def top_ngrams_uncovered(
+    descriptions: list[str],
+    covered_ngrams: frozenset[str],
+    program_skills_norm: frozenset[str],
+    min_count: int = 3,
+    top_n: int = 80,
+) -> list[tuple[str, int, bool]]:
+    """
+    N-gramas (1-3 palabras) de las descripciones no cubiertos por SKILLS_LOOKUP.
+    Returns [(ngram, n_jobs, in_programa)] ordenado por n_jobs desc.
+    """
+    ngram_jobs: Counter[str] = Counter()
+    for desc in descriptions:
+        seen: set[str] = set()
+        tokens = _tokenize(desc)
+        for n in range(1, 4):
+            for i in range(len(tokens) - n + 1):
+                gram = " ".join(tokens[i : i + n])
+                if gram not in covered_ngrams and gram not in seen:
+                    seen.add(gram)
+                    ngram_jobs[gram] += 1
+    result = [
+        (gram, count, gram in program_skills_norm)
+        for gram, count in ngram_jobs.most_common(top_n * 4)
+        if count >= min_count
+    ]
+    return result[:top_n]
+
+
+def _build_covered_ngrams(
+    skills_lookup: list[str],
+    skill_aliases: dict[str, str],
+) -> frozenset[str]:
+    """Construye el conjunto de n-gramas cubiertos por el diccionario de skills."""
+    covered: set[str] = set()
+    for term in list(skills_lookup) + list(skill_aliases.keys()):
+        tokens = _tokenize(term)
+        for n in range(1, 4):
+            for i in range(len(tokens) - n + 1):
+                covered.add(" ".join(tokens[i : i + n]))
+    return frozenset(covered)
+
+
+# ---------------------------------------------------------------------------
+# DB helpers
+# ---------------------------------------------------------------------------
+
+def _query(conn: Any, sql: str, params: Any = None) -> list[dict]:
+    with conn.cursor() as cur:
+        cur.execute(sql, params)
+        rows = cur.fetchall()
+    if not rows:
+        return []
+    if hasattr(rows[0], "keys"):
+        return [dict(r) for r in rows]
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, r)) for r in rows]
+
+
+def _table_exists(conn: Any, name: str) -> bool:
+    rows = _query(conn, _SQL_TABLE_EXISTS, (name,))
+    return bool(rows and rows[0].get("ok"))
+
+
+def fetch_matches(conn: Any, program_id: int) -> tuple[int, list[dict]]:
+    """Retorna (run_id, lista de matches) del último run del programa."""
+    rows = _query(conn, _SQL_MATCHES % {"program_id": program_id})
+    if not rows:
+        return 0, []
+    run_id = rows[0].get("run_id", 0)
+    return run_id, rows
+
+
+def fetch_job_details(
+    conn: Any, job_ids: list[str]
+) -> dict[str, dict]:
+    """
+    Retorna {job_id: {source, title, full_desc}} consultando empleos y jobs.
+    Prioriza empleos sobre jobs cuando el id existe en ambas.
+    """
+    if not job_ids:
+        return {}
+    result: dict[str, dict] = {}
+
+    if _table_exists(conn, "empleos"):
+        for row in _query(conn, _SQL_JOB_EMPLEOS, {"ids": job_ids}):
+            jid = str(row["job_id"])
+            result[jid] = {
+                "source": row.get("source") or "empleos",
+                "title": row.get("title") or "",
+                "full_desc": row.get("full_desc") or "",
+            }
+
+    if _table_exists(conn, "jobs"):
+        for row in _query(conn, _SQL_JOB_JOBS, {"ids": job_ids}):
+            jid = str(row["job_id"])
+            if jid not in result:
+                result[jid] = {
+                    "source": row.get("source") or "jobs",
+                    "title": row.get("title") or "",
+                    "full_desc": row.get("full_desc") or "",
+                }
+
+    return result
+
+
+def fetch_program_skills(conn: Any, program_id: int) -> set[str]:
+    """Retorna las skills normalizadas del microcurrículo del programa."""
+    rows = _query(conn, _SQL_PROGRAM_SKILLS, {"program_id": program_id})
+    return {_strip_accents(r["skill_normalized"].lower().strip()) for r in rows if r.get("skill_normalized")}
+
+
+# ---------------------------------------------------------------------------
+# Sections
+# ---------------------------------------------------------------------------
+
+def _section_a(matches: list[dict], job_details: dict[str, dict]) -> None:
+    print("\n[A] RESUMEN DEL PROGRAMA")
+    print("-" * 60)
+    n = len(matches)
+    print(f"  Vacantes en el último run : {n}")
+
+    label_dist = Counter(m.get("relevance_label") or "none" for m in matches)
+    for label, cnt in sorted(label_dist.items(), key=lambda x: -x[1]):
+        print(f"  {label:20s}: {cnt:4d}  ({100*cnt/n:.0f}%%)")
+
+    # Score histogram (bandas de 10)
+    print("  Histograma scores:")
+    bands: Counter[str] = Counter()
+    for m in matches:
+        sc = m.get("score_match") or 0.0
+        band = f"{int(sc*10)*10:3d}-{int(sc*10)*10+10:3d}%%"
+        bands[band] += 1
+    for band in sorted(bands):
+        print(f"    {band}: {'█' * bands[band]} {bands[band]}")
+
+    # Densidad de skills
+    n0 = n1 = n2 = n3p = 0
+    n_dom0 = n_dom1 = n_dom2p = 0
+    for m in matches:
+        se = m.get("skills_empleo") or []
+        if isinstance(se, str):
+            import json; se = json.loads(se)
+        ns = len(se) if se else 0
+        if ns == 0: n0 += 1
+        elif ns == 1: n1 += 1
+        elif ns == 2: n2 += 1
+        else: n3p += 1
+
+        sc2 = m.get("skills_en_comun") or []
+        if isinstance(sc2, str):
+            import json; sc2 = json.loads(sc2)
+        nd = _count_domain_skills(sc2 if sc2 else [])
+        if nd == 0: n_dom0 += 1
+        elif nd == 1: n_dom1 += 1
+        else: n_dom2p += 1
+
+    print(f"  Skills extraídas por vacante: 0={n0}  1={n1}  2={n2}  3+={n3p}")
+    print(f"  Skills comunes de dominio   : 0={n_dom0}  1={n_dom1}  2+={n_dom2p}")
+
+
+def _section_b(matches: list[dict], job_details: dict[str, dict]) -> None:
+    import json
+    print("\n[B] TABLA POR VACANTE (score desc)")
+    print("-" * 100)
+    hdr = f"{'job_id':>12} {'fuente':12} {'título':60} {'n_sk':5} {'n_co':5} {'n_do':5} {'score':6} {'label'}"
+    print(hdr)
+    print("-" * 100)
+    shown = 0
+    for m in matches:
+        jid = str(m.get("empleo_id") or "")
+        det = job_details.get(jid, {})
+        source = det.get("source") or "?"
+        title = (det.get("title") or m.get("job_title") or "")[:60]
+
+        se = m.get("skills_empleo") or []
+        if isinstance(se, str):
+            se = json.loads(se)
+        n_sk = len(se) if se else 0
+
+        sc2 = m.get("skills_en_comun") or []
+        if isinstance(sc2, str):
+            sc2 = json.loads(sc2)
+        n_co = len(sc2) if sc2 else 0
+        n_do = _count_domain_skills(sc2 if sc2 else [])
+
+        score = m.get("score_match") or 0.0
+        label = m.get("relevance_label") or ""
+        print(f"{jid:>12} {source:12.12} {title:60.60} {n_sk:5d} {n_co:5d} {n_do:5d} {score:6.3f} {label}")
+        shown += 1
+        if shown >= 150:
+            remaining = len(matches) - shown
+            if remaining > 0:
+                print(f"  ... ({remaining} más no mostradas)")
+            break
+
+
+def _section_c(
+    matches: list[dict],
+    job_details: dict[str, dict],
+    program_skills: set[str],
+) -> None:
+    print("\n[C] COBERTURA DEL DICCIONARIO — n-gramas no cubiertos")
+    print("-" * 60)
+    covered = _build_covered_ngrams(SKILLS_LOOKUP, SKILL_ALIASES)
+    prog_norm = frozenset(
+        _strip_accents(s.lower()) for s in program_skills
+    )
+
+    descs: list[str] = []
+    for m in matches:
+        jid = str(m.get("empleo_id") or "")
+        det = job_details.get(jid, {})
+        title = det.get("title") or m.get("job_title") or ""
+        full = det.get("full_desc") or ""
+        descs.append(title + " " + full)
+
+    results = top_ngrams_uncovered(descs, covered, prog_norm)
+    print(f"  {'n-grama':40} {'jobs':>5}  {'*microcurrículo'}")
+    for gram, count, in_prog in results:
+        marker = " *" if in_prog else ""
+        print(f"  {gram:40.40} {count:5d}{marker}")
+    if not results:
+        print("  (ningún n-grama sin cobertura con ≥3 vacantes)")
+
+
+def _section_d(
+    matches: list[dict],
+    job_details: dict[str, dict],
+) -> None:
+    import json
+    print("\n[D] BOILERPLATE POR FUENTE")
+    print("-" * 60)
+
+    # Group jobs by source
+    source_jobs: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for m in matches:
+        jid = str(m.get("empleo_id") or "")
+        det = job_details.get(jid, {})
+        source = det.get("source") or "desconocida"
+        full = det.get("full_desc") or ""
+        source_jobs[source].append((jid, full))
+
+    for source, jobs in sorted(source_jobs.items()):
+        print(f"\n  Fuente: {source} ({len(jobs)} vacantes)")
+        # Split each job description into lines
+        jobs_lines = [
+            [normalize_line(ln) for ln in re.split(r"[.!?\n]", full) if ln.strip()]
+            for _, full in jobs
+        ]
+        boilerplate = detect_boilerplate(jobs_lines, min_pct=0.25)
+        if boilerplate:
+            print(f"  Oraciones boilerplate (≥25%% de vacantes de esta fuente):")
+            for line, count, pct in boilerplate[:20]:
+                print(f"    {pct:4.0%%} ({count:3d}/{len(jobs):3d})  {line[:80]}")
+        else:
+            print("  (ninguna línea boilerplate detectada)")
+
+    # Protección de datos
+    print("\n  --- Análisis skill 'protección de datos' ---")
+    # Find privacy-related terms in SKILLS_LOOKUP
+    privacy_norm_terms = {
+        t for t in [_strip_accents(s.lower()) for s in SKILLS_LOOKUP]
+        if any(kw in t for kw in ("datos", "privacidad", "habeas", "proteccion"))
+    }
+    # Also add aliases that map to privacy skills
+    for variant, canonical in SKILL_ALIASES.items():
+        cn = _strip_accents(canonical.lower())
+        if any(kw in cn for kw in ("datos", "privacidad", "habeas", "proteccion")):
+            privacy_norm_terms.add(_strip_accents(variant.lower()))
+
+    if not privacy_norm_terms:
+        print("  (ningún término de privacidad en SKILLS_LOOKUP)")
+        return
+
+    print(f"  Términos disparadores: {sorted(privacy_norm_terms)}")
+
+    # Build boilerplate sets per source for trigger analysis
+    boilerplate_lines_per_source: dict[str, set[str]] = {}
+    for source, jobs in source_jobs.items():
+        jobs_lines = [
+            [normalize_line(ln) for ln in re.split(r"[.!?\n]", full) if ln.strip()]
+            for _, full in jobs
+        ]
+        bl = detect_boilerplate(jobs_lines, min_pct=0.25)
+        boilerplate_lines_per_source[source] = {line for line, _, _ in bl}
+
+    n_with_privacy = 0
+    n_only_boilerplate = 0
+    examples: list[tuple[str, str, str]] = []  # (title, source, context)
+
+    for m in matches:
+        jid = str(m.get("empleo_id") or "")
+        det = job_details.get(jid, {})
+        full = det.get("full_desc") or ""
+        source = det.get("source") or "desconocida"
+        title = det.get("title") or m.get("job_title") or ""
+        truncated = full[:3000]
+
+        # Check if any privacy term is extracted
+        extracted = extract_skills_by_lookup(truncated)
+        has_privacy = any(
+            any(kw in _strip_accents(sk.lower()) for kw in ("datos", "privacidad", "habeas", "proteccion"))
+            for sk in extracted
+        )
+        if not has_privacy:
+            continue
+
+        n_with_privacy += 1
+        bl_set = boilerplate_lines_per_source.get(source, set())
+
+        # Check if all triggers appear only in boilerplate lines
+        trigger_lines = []
+        all_boilerplate = True
+        for term in privacy_norm_terms:
+            norm_full = _strip_accents(full[:3000].lower())
+            idx = norm_full.find(term)
+            while idx >= 0:
+                start = max(0, idx - 100)
+                end = min(len(full), idx + len(term) + 100)
+                context = full[start:end]
+                trigger_lines.append(context)
+                # Check if this context is boilerplate
+                ctx_norm = normalize_line(context)
+                in_boilerplate = any(ctx_norm.startswith(bl[:40]) or bl.startswith(ctx_norm[:40]) for bl in bl_set)
+                if not in_boilerplate:
+                    all_boilerplate = False
+                idx = norm_full.find(term, idx + 1)
+
+        if all_boilerplate and trigger_lines:
+            n_only_boilerplate += 1
+
+        if len(examples) < 10 and trigger_lines:
+            examples.append((title[:50], source, trigger_lines[0][:200]))
+
+    print(f"  Vacantes con skill privacidad : {n_with_privacy}")
+    print(f"  Solo en boilerplate           : {n_only_boilerplate}")
+    if examples:
+        print("  Ejemplos de contexto:")
+        for title, source, ctx in examples:
+            print(f"    [{source}] {title}")
+            print(f"    > ...{ctx}...")
+
+
+def _section_e(matches: list[dict], job_details: dict[str, dict]) -> None:
+    print("\n[E] MUESTRAS CRUDAS (5 por fuente, 1800 chars, PII enmascarado)")
+    print("-" * 60)
+
+    source_jobs: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+    for m in matches:
+        jid = str(m.get("empleo_id") or "")
+        det = job_details.get(jid, {})
+        source = det.get("source") or "desconocida"
+        title = det.get("title") or m.get("job_title") or ""
+        full = det.get("full_desc") or ""
+        source_jobs[source].append((jid, title, full))
+
+    for source, jobs in sorted(source_jobs.items()):
+        print(f"\n  === Fuente: {source} ===")
+        for jid, title, full in jobs[:5]:
+            masked = mask_pii(full)[:1800]
+            print(f"\n  job_id={jid}  título: {title[:60]}")
+            print(f"  {'─' * 56}")
+            print(f"  {masked[:1800]}")
+
+
+def _section_f(matches: list[dict], job_details: dict[str, dict]) -> None:
+    print("\n[F] VERIFICACIÓN DE LÍMITES (descripciones >3000 chars)")
+    print("-" * 60)
+
+    over_3000 = 0
+    domain_only_after_3k: list[tuple[str, str, list[str]]] = []
+
+    for m in matches:
+        jid = str(m.get("empleo_id") or "")
+        det = job_details.get(jid, {})
+        full = det.get("full_desc") or ""
+        title = det.get("title") or m.get("job_title") or ""
+
+        if len(full) <= 3000:
+            continue
+        over_3000 += 1
+
+        sk_truncated = set(extract_skills_by_lookup(full[:3000]))
+        sk_full = set(extract_skills_by_lookup(full))
+        new_domain = [
+            s for s in (sk_full - sk_truncated)
+            if _strip_accents(s.lower()) not in _GENERIC_SKILLS
+        ]
+        if new_domain:
+            domain_only_after_3k.append((jid, title[:50], new_domain))
+
+    print(f"  Vacantes con descripción >3000 chars : {over_3000}")
+    print(f"  Con skills de dominio solo tras 3000 : {len(domain_only_after_3k)}")
+    for jid, title, skills in domain_only_after_3k[:20]:
+        print(f"    job_id={jid}  {title}")
+        print(f"      skills extra: {', '.join(skills[:8])}")
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    p = argparse.ArgumentParser(
+        description="Diagnóstico de SOLO LECTURA: texto de vacantes y cobertura de skills.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
+    )
+    p.add_argument(
+        "--program-id",
+        type=int,
+        default=int(os.environ["DIAG_PROGRAM_ID"]) if "DIAG_PROGRAM_ID" in os.environ else None,
+        required="DIAG_PROGRAM_ID" not in os.environ,
+        help="specialization_id del programa (obligatorio).",
+    )
+    args = p.parse_args()
+    program_id: int = args.program_id
+
+    print("Mode: read-only")
+    print("=" * 70)
+    print(f"Diagnóstico texto vacantes — specialization_id = {program_id}")
+    print("=" * 70)
+
+    conn = connect()
+    conn.set_session(readonly=True)
+    try:
+        run_id, matches = fetch_matches(conn, program_id)
+        if not matches:
+            print(f"\nNo se encontraron matches para specialization_id={program_id}.")
+            return
+        print(f"\nrun_id = {run_id}  |  {len(matches)} vacantes")
+
+        job_ids = [str(m.get("empleo_id") or "") for m in matches if m.get("empleo_id")]
+        job_details = fetch_job_details(conn, job_ids)
+        program_skills = fetch_program_skills(conn, program_id)
+        print(f"Detalles cargados: {len(job_details)} vacantes  |  {len(program_skills)} skills en microcurrículo")
+
+        _section_a(matches, job_details)
+        _section_b(matches, job_details)
+        _section_c(matches, job_details, program_skills)
+        _section_d(matches, job_details)
+        _section_e(matches, job_details)
+        _section_f(matches, job_details)
+
+    finally:
+        conn.rollback()
+        conn.close()
+
+    print("\n" + "=" * 70)
+    print("Diagnóstico completado. Sin escrituras realizadas.")
+
+
+if __name__ == "__main__":
+    main()
