@@ -15,8 +15,8 @@ Comportamiento:
   - Con --dry-run muestra el plan sin tocar la base de datos ni pedir confirmación.
   - En modo live, requiere confirmación interactiva o --yes/-y para proceder.
     Sin --yes y sin terminal interactiva (p.ej. CI) el script aborta con exit 1.
-  - Con --apply-migrations aplica las migraciones 034 y 035 antes de la homologación
-    (ambas son idempotentes). Solo tiene efecto en modo live (no dry-run).
+  - Con --apply-migrations aplica las migraciones 034 a 037 antes de la homologación
+    (todas son idempotentes). Solo tiene efecto en modo live (no dry-run).
 
 Uso:
     python scripts/run_job_homologation.py --dry-run
@@ -52,6 +52,8 @@ logger = logging.getLogger(__name__)
 _MIGRATIONS = [
     "034_occupational_profiles_negocios_internacionales.sql",
     "035_occupational_profiles_educacion_infantil.sql",
+    "036_occupational_profiles_contaduria.sql",
+    "037_occupational_profiles_sst.sql",
 ]
 
 
@@ -177,7 +179,7 @@ def run(*, dry_run: bool, rerun: bool, limit: int | None, yes: bool = False,
     conn = _connect()
     try:
         if apply_migrations and not dry_run:
-            logger.info("── Aplicando migraciones 034 y 035 ─────────────────")
+            logger.info("── Aplicando migraciones 034 a 037 ─────────────────")
             _apply_migrations(conn)
             logger.info("────────────────────────────────────────────────────")
 
@@ -307,7 +309,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="apply_migrations",
         help=(
-            "Aplica las migraciones 034 y 035 (idempotentes) antes de la homologación. "
+            "Aplica las migraciones 034 a 037 (idempotentes) antes de la homologación. "
             "Solo tiene efecto en modo live (ignorado con --dry-run)."
         ),
     )

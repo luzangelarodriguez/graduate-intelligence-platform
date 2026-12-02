@@ -6,7 +6,7 @@ name: Homologación Ocupacional (Manual)
 # Modos seguros:
 #   dry_run=true  (default): corre run_job_homologation.py --dry-run, solo lectura.
 #   dry_run=false + apply_migration=false: corre el script en modo live sin aplicar migraciones.
-#   dry_run=false + apply_migration=true:  aplica las migraciones 034 y 035 y luego corre el script live.
+#   dry_run=false + apply_migration=true:  aplica las migraciones 034 a 037 y luego corre el script live.
 #
 # Las migraciones NUNCA se aplican si dry_run=true (doble candado).
 # El secreto RAILWAY_DATABASE_URL se inyecta siempre porque el script necesita
@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       apply_migration:
-        description: "Aplicar migraciones 034 y 035 de perfiles (default FALSE)"
+        description: "Aplicar migraciones 034 a 037 de perfiles (default FALSE)"
         required: false
         default: false
         type: boolean
@@ -55,14 +55,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Apply migrations 034 y 035 (only if apply_migration=true AND dry_run=false)
+      - name: Apply migrations 034 a 037 (only if apply_migration=true AND dry_run=false)
         if: ${{ github.event.inputs.apply_migration == 'true' && github.event.inputs.dry_run == 'false' }}
         shell: bash
         env:
           RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
         run: |
           set -euo pipefail
-          echo "=== Applying migrations 034 and 035 ==="
+          echo "=== Applying migrations 034 to 037 ==="
           python - <<'PYEOF'
           import sys
           from pathlib import Path
@@ -85,6 +85,8 @@ jobs:
           for filename in [
               "034_occupational_profiles_negocios_internacionales.sql",
               "035_occupational_profiles_educacion_infantil.sql",
+              "036_occupational_profiles_contaduria.sql",
+              "037_occupational_profiles_sst.sql",
           ]:
               sql = (migrations_dir / filename).read_text(encoding="utf-8")
               with conn.cursor() as cur:
