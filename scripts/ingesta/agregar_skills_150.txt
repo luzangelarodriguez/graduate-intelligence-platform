@@ -1,0 +1,24 @@
+seguridad industrial|curriculo
+inspeccion de seguridad|curriculo
+higiene|curriculo
+trabajo en alturas|curriculo
+matriz de riesgos|curriculo
+valoracion de riesgos|curriculo
+analisis de riesgo|curriculo
+riesgo laboral|curriculo
+medicina del trabajo|curriculo
+medicina laboral|curriculo
+promocion de la salud|curriculo
+accidente de trabajo|curriculo
+copasst|curriculo
+sg-sst|curriculo
+sgsst|curriculo
+sistema de gestion de seguridad y salud en el trabajo|curriculo
+auditoria sst|curriculo
+gestion del riesgo|curriculo
+brigada de emergencia|curriculo
+hse|perfil_egreso
+arl|perfil_egreso
+indicadores sst|perfil_egreso
+examenes medicos ocupacionales|perfil_egreso
+inspeccion de puestos de trabajo|perfil_egreso
