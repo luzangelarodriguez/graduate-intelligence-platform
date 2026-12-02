@@ -1,0 +1,91 @@
+name: Diagnóstico Vacantes (Manual)
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "Diagnóstico Vacantes (Manual)" → Run workflow.
+#
+# Diagnóstico de SOLO LECTURA sobre el texto de las vacantes y la extracción
+# de skills para un programa dado.
+#
+# Secciones: A (resumen), B (tabla por vacante), C (n-gramas no cubiertos),
+#            D (boilerplate + análisis "protección de datos"),
+#            E (muestras crudas), F (límites >3000 chars)
+#
+# La salida se sube como artefacto (retención 30 días).
+# El script jamás escribe en la BD: conexión readonly=True.
+
+on:
+  workflow_dispatch:
+    inputs:
+      program_id:
+        description: "specialization_id del programa (ej. 150)"
+        required: true
+        type: string
+
+concurrency:
+  group: diagnostico-vacantes-manual
+  cancel-in-progress: false
+
+jobs:
+  diagnostico:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Validar program_id
+        shell: bash
+        run: |
+          if ! [[ "${{ github.event.inputs.program_id }}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "ERROR: program_id debe ser un entero positivo." >&2
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run diagnóstico
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+          DIAG_PROGRAM_ID: ${{ github.event.inputs.program_id }}
+        run: |
+          set -euo pipefail
+
+          echo "=== Diagnóstico texto vacantes ==="
+          echo "  program_id : $DIAG_PROGRAM_ID"
+          echo "=================================="
+
+          python scripts/diag/diagnostico_texto_vacantes.py \
+            --program-id "$DIAG_PROGRAM_ID" \
+            2>&1 | tee /tmp/diagnostico_vacantes_output.txt
+
+          if ! grep -qF "Mode: read-only" /tmp/diagnostico_vacantes_output.txt 2>/dev/null; then
+            echo "ERROR: 'Mode: read-only' no encontrado en la salida." >&2
+            head -20 /tmp/diagnostico_vacantes_output.txt >&2
+            exit 1
+          fi
+          echo "Mode check OK: 'Mode: read-only' confirmado."
+
+          if ! grep -qF "Sin escrituras realizadas." /tmp/diagnostico_vacantes_output.txt 2>/dev/null; then
+            echo "ERROR: el script no reportó finalización limpia." >&2
+            tail -10 /tmp/diagnostico_vacantes_output.txt >&2
+            exit 1
+          fi
+
+      - name: Upload output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostico-vacantes-${{ github.event.inputs.program_id }}-${{ github.run_id }}
+          path: /tmp/diagnostico_vacantes_output.txt
+          retention-days: 30
+          if-no-files-found: warn
