@@ -2,7 +2,7 @@
 Tests unitarios para scripts/ingesta/enlazar_snies_programas.py.
 
 Estrategia: Python-only, sin BD.
-  1. TestSniesMap      — SNIES_MAP contiene exactamente los 3 pares requeridos
+  1. TestSniesMap      — SNIES_MAP contiene exactamente los 5 pares requeridos
                          y NO toca el código 107416.
   2. TestGuards        — La lógica de guards aborta con 0 filas o >5 filas.
   3. TestDryRun        — En dry-run no se ejecuta _SQL_UPDATE (ni commit).
@@ -48,11 +48,17 @@ class TestSniesMap(unittest.TestCase):
     def test_contains_109293_148(self):
         self.assertEqual(SNIES_MAP[109293], 148)
 
+    def test_contains_108027_149(self):
+        self.assertEqual(SNIES_MAP[108027], 149)
+
+    def test_contains_109058_150(self):
+        self.assertEqual(SNIES_MAP[109058], 150)
+
     def test_does_not_contain_107416(self):
         self.assertNotIn(107416, SNIES_MAP, "107416 ya está enlazado y no debe tocarse")
 
-    def test_exactly_three_entries(self):
-        self.assertEqual(len(SNIES_MAP), 3)
+    def test_exactly_five_entries(self):
+        self.assertEqual(len(SNIES_MAP), 5)
 
     def test_nombre_ies_filter_contains_rioja(self):
         self.assertIn("RIOJA", NOMBRE_IES_FILTER.upper())
