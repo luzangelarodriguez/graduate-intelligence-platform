@@ -5,9 +5,11 @@ Estrategia: Python-only, sin BD.
   1. TestSniesMap      — SNIES_MAP contiene exactamente los 5 pares requeridos
                          y NO toca el código 107416.
   2. TestGuards        — La lógica de guards aborta con 0 filas o >5 filas.
-  3. TestDryRun        — En dry-run no se ejecuta _SQL_UPDATE (ni commit).
-  4. TestApplyWord     — --apply sin "CARGAR" exacto → exit(1).
-  5. TestHelpFlag      — --help funciona desde cualquier directorio.
+  3. TestIdempotent    — Código ya enlazado se omite; código inexistente aborta;
+                         todo ya enlazado termina sin error.
+  4. TestDryRun        — En dry-run no se ejecuta _SQL_UPDATE (ni commit).
+  5. TestApplyWord     — --apply sin "CARGAR" exacto → exit(1).
+  6. TestHelpFlag      — --help funciona desde cualquier directorio.
 """
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = str(PROJECT_ROOT / "scripts" / "ingesta" / "enlazar_snies_programas.py")
@@ -78,25 +80,41 @@ def _import_mod():
     return mod
 
 
-def _make_mock_conn(preview_rows_per_code: dict[int, list[dict]]):
-    """Return a mock psycopg2 connection that feeds preview rows."""
-    call_counter = {"n": 0}
-    all_codes = list(SNIES_MAP.keys())
+def _make_run_mock(mod, preview_per_code: dict[int, int], already_per_code: dict[int, int] | None = None):
+    """
+    Return a mock_run function that dispatches on SQL:
+      _SQL_PREVIEW  → returns N rows with specialization_id=None
+      _SQL_VERIFY   → returns [{"n": already_per_code[codigo]}]
+      _SQL_DIAGNOSE → returns [] (code not found anywhere) by default
+      _SQL_UPDATE   → returns N rows (same as preview count)
+    """
+    if already_per_code is None:
+        already_per_code = {}
 
-    mock_cur = MagicMock()
-    mock_cur.__enter__ = lambda s: mock_cur
-    mock_cur.__exit__ = MagicMock(return_value=False)
+    def mock_run(cur, sql, params):
+        codigo = params.get("codigo")
+        spec_id = params.get("spec_id")
 
-    def fetchall_side_effect():
-        call_counter["n"] += 1
-        idx = (call_counter["n"] - 1) % len(all_codes)
-        return preview_rows_per_code.get(all_codes[idx], [])
+        if sql == mod._SQL_PREVIEW:
+            n = preview_per_code.get(codigo, 1)
+            return [{"id": i, "codigo_snies": codigo, "anio": 2023,
+                     "nombre_programa": "Test", "specialization_id": None}
+                    for i in range(n)]
 
-    mock_cur.fetchall.side_effect = fetchall_side_effect
+        if sql == mod._SQL_VERIFY:
+            n = already_per_code.get(codigo, 0)
+            return [{"n": n}]
 
-    mock_conn = MagicMock()
-    mock_conn.cursor.return_value = mock_cur
-    return mock_conn, mock_cur
+        if sql == mod._SQL_DIAGNOSE:
+            return []
+
+        if sql == mod._SQL_UPDATE:
+            n = preview_per_code.get(codigo, 1)
+            return [{"id": i, "codigo_snies": codigo, "anio": 2023} for i in range(n)]
+
+        return []
+
+    return mock_run
 
 
 # ---------------------------------------------------------------------------
@@ -105,16 +123,11 @@ def _make_mock_conn(preview_rows_per_code: dict[int, list[dict]]):
 
 class TestGuards(unittest.TestCase):
 
-    def _run_with_rows(self, rows_per_code: dict[int, int]) -> int:
-        """Simulate run(dry_run=True) with given row counts. Returns exit code."""
+    def _run_with_rows(self, preview_per_code: dict[int, int],
+                       already_per_code: dict[int, int] | None = None) -> int:
+        """Simulate run(dry_run=True). Returns exit code (0 = ok, 1 = aborted)."""
         mod = _import_mod()
-
-        def mock_run(cur, sql, params):
-            codigo = params.get("codigo")
-            n = rows_per_code.get(codigo, 1)
-            return [{"id": i, "codigo_snies": codigo, "anio": 2023,
-                     "nombre_programa": "Test", "specialization_id": None}
-                    for i in range(n)]
+        mock_run = _make_run_mock(mod, preview_per_code, already_per_code)
 
         with patch.object(mod, "_connect", return_value=MagicMock()), \
              patch.object(mod, "_run", side_effect=mock_run), \
@@ -126,44 +139,124 @@ class TestGuards(unittest.TestCase):
             return mock_exit.call_args[0][0] if mock_exit.called else 0
 
     def test_zero_rows_aborts(self):
-        # First code returns 0 rows → guard triggers
-        rows = {108565: 0, 109257: 2, 109293: 1}
-        code = self._run_with_rows(rows)
+        # Code 108565: 0 pending rows, 0 already linked → abort
+        rows = {108565: 0, 109257: 2, 109293: 1, 108027: 1, 109058: 1}
+        code = self._run_with_rows(rows, already_per_code={108565: 0})
         self.assertEqual(code, 1)
 
     def test_too_many_rows_aborts(self):
-        rows = {108565: 2, 109257: GUARD_MAX_ROWS + 1, 109293: 1}
+        rows = {108565: 2, 109257: GUARD_MAX_ROWS + 1, 109293: 1, 108027: 1, 109058: 1}
         code = self._run_with_rows(rows)
         self.assertEqual(code, 1)
 
     def test_valid_rows_no_abort(self):
-        rows = {108565: 2, 109257: 3, 109293: 1}
+        rows = {108565: 2, 109257: 3, 109293: 1, 108027: 1, 109058: 1}
         code = self._run_with_rows(rows)
         self.assertEqual(code, 0)
 
     def test_exactly_max_rows_ok(self):
-        rows = {108565: GUARD_MAX_ROWS, 109257: 1, 109293: 1}
+        rows = {108565: GUARD_MAX_ROWS, 109257: 1, 109293: 1, 108027: 1, 109058: 1}
         code = self._run_with_rows(rows)
         self.assertEqual(code, 0)
 
 
 # ---------------------------------------------------------------------------
-# 3. Dry-run no escribe
+# 3. Idempotencia
+# ---------------------------------------------------------------------------
+
+class TestIdempotent(unittest.TestCase):
+
+    def _run_scenario(self, preview_per_code: dict[int, int],
+                      already_per_code: dict[int, int],
+                      dry_run: bool = True) -> tuple[int, list[str]]:
+        """
+        Returns (exit_code, sqls_called).
+        sqls_called lists SQL constants that were passed to mock_run.
+        """
+        mod = _import_mod()
+        sqls_called: list[str] = []
+
+        base_mock = _make_run_mock(mod, preview_per_code, already_per_code)
+
+        def recording_mock(cur, sql, params):
+            sqls_called.append(sql)
+            return base_mock(cur, sql, params)
+
+        with patch.object(mod, "_connect", return_value=MagicMock()), \
+             patch.object(mod, "_run", side_effect=recording_mock), \
+             patch("sys.exit", side_effect=SystemExit) as mock_exit:
+            try:
+                mod.run(dry_run=dry_run, backup_out=Path("/tmp/test_idempotent.json"))
+            except SystemExit:
+                pass
+            return (mock_exit.call_args[0][0] if mock_exit.called else 0), sqls_called
+
+    def test_already_linked_code_skips_no_abort(self):
+        """Code with 0 pending rows but N already linked → skipped, no abort."""
+        # 108565: already linked (spec_id=146), rest are new
+        preview = {108565: 0, 109257: 1, 109293: 1, 108027: 1, 109058: 1}
+        already = {108565: 2}  # 2 rows already linked to 146
+        code, _ = self._run_scenario(preview, already)
+        self.assertEqual(code, 0)
+
+    def test_mixed_new_and_already_linked_no_abort(self):
+        """Some codes new, some already linked → no abort."""
+        preview = {108565: 0, 109257: 0, 109293: 1, 108027: 1, 109058: 1}
+        already = {108565: 3, 109257: 1}
+        code, _ = self._run_scenario(preview, already)
+        self.assertEqual(code, 0)
+
+    def test_all_already_linked_no_abort(self):
+        """All codes already linked → 'nada que hacer', exit 0."""
+        preview = {c: 0 for c in SNIES_MAP}
+        already = {c: 1 for c in SNIES_MAP}
+        code, _ = self._run_scenario(preview, already)
+        self.assertEqual(code, 0)
+
+    def test_all_already_linked_no_update_called(self):
+        """When all already linked, _SQL_UPDATE must never be called."""
+        mod = _import_mod()
+        preview = {c: 0 for c in SNIES_MAP}
+        already = {c: 1 for c in SNIES_MAP}
+        code, sqls = self._run_scenario(preview, already)
+        self.assertNotIn(mod._SQL_UPDATE, sqls)
+
+    def test_code_missing_entirely_aborts(self):
+        """Code with 0 pending rows AND 0 already linked → abort (code not in table)."""
+        preview = {108565: 0, 109257: 1, 109293: 1, 108027: 1, 109058: 1}
+        already = {108565: 0}  # explicitly 0
+        code, _ = self._run_scenario(preview, already)
+        self.assertEqual(code, 1)
+
+    def test_code_linked_to_wrong_program_aborts(self):
+        """Code with 0 pending rows, 0 linked to correct spec_id → abort."""
+        # 108027 should go to 149, but it has 0 linked to 149 and 0 pending
+        preview = {108565: 1, 109257: 1, 109293: 1, 108027: 0, 109058: 1}
+        already = {108027: 0}
+        code, _ = self._run_scenario(preview, already)
+        self.assertEqual(code, 1)
+
+
+# ---------------------------------------------------------------------------
+# 4. Dry-run no escribe
 # ---------------------------------------------------------------------------
 
 class TestDryRun(unittest.TestCase):
 
     def test_dry_run_no_update_sql(self):
-        """In dry-run, _SQL_UPDATE must never be passed to cursor.execute."""
+        """In dry-run, _SQL_UPDATE must never be passed to _run."""
         mod = _import_mod()
-
-        executed_sqls: list[str] = []
+        sqls_called: list[str] = []
 
         def mock_run(cur, sql, params):
-            executed_sqls.append(sql)
+            sqls_called.append(sql)
             codigo = params.get("codigo", 0)
-            return [{"id": 1, "codigo_snies": codigo, "anio": 2023,
-                     "nombre_programa": "Test", "specialization_id": None}]
+            if sql == mod._SQL_PREVIEW:
+                return [{"id": 1, "codigo_snies": codigo, "anio": 2023,
+                         "nombre_programa": "Test", "specialization_id": None}]
+            if sql == mod._SQL_VERIFY:
+                return [{"n": 0}]
+            return []
 
         mock_conn = MagicMock()
 
@@ -171,7 +264,7 @@ class TestDryRun(unittest.TestCase):
              patch.object(mod, "_run", side_effect=mock_run):
             mod.run(dry_run=True, backup_out=Path("/tmp/test_backup.json"))
 
-        self.assertNotIn(_SQL_UPDATE, executed_sqls,
+        self.assertNotIn(mod._SQL_UPDATE, sqls_called,
                          "_SQL_UPDATE must not execute in dry-run")
 
     def test_dry_run_no_commit(self):
@@ -179,8 +272,12 @@ class TestDryRun(unittest.TestCase):
 
         def mock_run(cur, sql, params):
             codigo = params.get("codigo", 0)
-            return [{"id": 1, "codigo_snies": codigo, "anio": 2023,
-                     "nombre_programa": "Test", "specialization_id": None}]
+            if sql == mod._SQL_PREVIEW:
+                return [{"id": 1, "codigo_snies": codigo, "anio": 2023,
+                         "nombre_programa": "Test", "specialization_id": None}]
+            if sql == mod._SQL_VERIFY:
+                return [{"n": 0}]
+            return []
 
         mock_conn = MagicMock()
 
@@ -197,8 +294,12 @@ class TestDryRun(unittest.TestCase):
 
         def mock_run(cur, sql, params):
             codigo = params.get("codigo", 0)
-            return [{"id": 1, "codigo_snies": codigo, "anio": 2023,
-                     "nombre_programa": "Test", "specialization_id": None}]
+            if sql == mod._SQL_PREVIEW:
+                return [{"id": 1, "codigo_snies": codigo, "anio": 2023,
+                         "nombre_programa": "Test", "specialization_id": None}]
+            if sql == mod._SQL_VERIFY:
+                return [{"n": 0}]
+            return []
 
         mock_conn = MagicMock()
         backup_path = Path(tempfile.mktemp(suffix=".json"))
@@ -211,7 +312,7 @@ class TestDryRun(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 4. --apply word validation
+# 5. --apply word validation
 # ---------------------------------------------------------------------------
 
 class TestApplyWord(unittest.TestCase):
@@ -227,10 +328,8 @@ class TestApplyWord(unittest.TestCase):
         return result.returncode
 
     def test_wrong_apply_word_exits_1(self):
-        # We can test the parser logic without DB by parsing only
         p = _build_parser()
         args = p.parse_args(["--apply", "WRONG"])
-        # The main() function checks args.apply == "CARGAR"
         self.assertNotEqual(args.apply, "CARGAR")
 
     def test_correct_apply_word_accepted(self):
@@ -254,7 +353,7 @@ class TestApplyWord(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 5. --help smoke test
+# 6. --help smoke test
 # ---------------------------------------------------------------------------
 
 class TestHelpFlag(unittest.TestCase):

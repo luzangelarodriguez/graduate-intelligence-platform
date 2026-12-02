@@ -18,8 +18,13 @@ Uso:
     python scripts/ingesta/enlazar_snies_programas.py --apply CARGAR  # live
 
 Guards (abortan antes de cualquier escritura):
-  - Si algún código afectaría 0 filas → abort.
-  - Si algún código afectaría más de 5 filas → abort.
+  - Si algún código afectaría más de 5 filas pendientes → abort.
+  - Si algún código tiene 0 filas pendientes Y ya está enlazado al spec_id correcto
+    → se omite silenciosamente (idempotente).
+  - Si algún código tiene 0 filas pendientes Y 0 filas enlazadas al spec_id correcto
+    → abort (el código no existe en la tabla o apunta a otro programa);
+    el mensaje de error indica qué otros spec_ids tiene ese código.
+  - Si TODOS los códigos están ya enlazados → "nada que hacer", sin error.
 
 En modo live:
   - Escribe el backup en --backup-out (default: /tmp/snies_enlazar_backup.json).
@@ -100,6 +105,15 @@ WHERE codigo_snies    = %(codigo)s
   AND nombre_ies ILIKE %(nombre_ies)s
 """
 
+_SQL_DIAGNOSE = """
+SELECT specialization_id, COUNT(*) AS n
+FROM public.snies_estadisticas_programa
+WHERE codigo_snies    = %(codigo)s
+  AND nombre_ies ILIKE %(nombre_ies)s
+GROUP BY specialization_id
+ORDER BY n DESC
+"""
+
 # ---------------------------------------------------------------------------
 # Conexión (psycopg2 directo; write-capable)
 # ---------------------------------------------------------------------------
@@ -133,37 +147,87 @@ def run(*, dry_run: bool, backup_out: Path) -> None:
         with conn.cursor() as cur:
 
             # ── 1. Preview + guards ─────────────────────────────────────────
-            preview: dict[int, list[dict]] = {}
+            preview: dict[int, list[dict]] = {}  # codes with pending rows
+            skipped: set[int] = set()             # codes already linked correctly
+
             for codigo, spec_id in SNIES_MAP.items():
-                rows = _run(cur, _SQL_PREVIEW, {
+                rows_null = _run(cur, _SQL_PREVIEW, {
                     "codigo": codigo,
                     "nombre_ies": NOMBRE_IES_FILTER,
                 })
-                preview[codigo] = rows
+                n_null = len(rows_null)
 
-                if len(rows) == 0:
-                    logger.error(
-                        "Guard fallido: código %s afectaría 0 filas. Abortando.", codigo
-                    )
-                    sys.exit(1)
-                if len(rows) > GUARD_MAX_ROWS:
+                if n_null > GUARD_MAX_ROWS:
                     logger.error(
                         "Guard fallido: código %s afectaría %d filas (máximo %d). Abortando.",
-                        codigo, len(rows), GUARD_MAX_ROWS,
+                        codigo, n_null, GUARD_MAX_ROWS,
                     )
                     sys.exit(1)
 
-            # ── 2. Imprimir filas afectadas ─────────────────────────────────
-            logger.info("── Filas afectadas (preview) ────────────────────────")
-            for codigo, rows in preview.items():
-                spec_id = SNIES_MAP[codigo]
-                logger.info("  codigo=%s → specialization_id=%s (%d filas)", codigo, spec_id, len(rows))
-                for r in rows:
+                if n_null > 0:
+                    preview[codigo] = rows_null
+                    continue
+
+                # n_null == 0: check if already linked to the correct spec_id
+                rows_linked = _run(cur, _SQL_VERIFY, {
+                    "spec_id": spec_id,
+                    "codigo": codigo,
+                    "nombre_ies": NOMBRE_IES_FILTER,
+                })
+                n_linked = rows_linked[0]["n"] if rows_linked else 0
+
+                if n_linked > 0:
                     logger.info(
-                        "    id=%-8s anio=%s nombre_programa=%r spec_actual=%s",
-                        r["id"], r["anio"], r.get("nombre_programa", ""), r["specialization_id"],
+                        "  Código %s ya enlazado a specialization_id=%s (%d filas). Se omite.",
+                        codigo, spec_id, n_linked,
                     )
-            logger.info("────────────────────────────────────────────────────")
+                    skipped.add(codigo)
+                    continue
+
+                # n_null == 0 and n_linked == 0: code missing or linked to wrong program
+                rows_diag = _run(cur, _SQL_DIAGNOSE, {
+                    "codigo": codigo,
+                    "nombre_ies": NOMBRE_IES_FILTER,
+                })
+                if rows_diag:
+                    diag_info = ", ".join(
+                        f"spec_id={r['specialization_id']} ({r['n']} filas)" for r in rows_diag
+                    )
+                    logger.error(
+                        "Guard fallido: código %s tiene 0 filas pendientes y no está enlazado "
+                        "a spec_id=%s. Otros enlaces encontrados: %s. Abortando.",
+                        codigo, spec_id, diag_info,
+                    )
+                else:
+                    logger.error(
+                        "Guard fallido: código %s no existe en la tabla (0 filas totales para UNIR). "
+                        "Abortando.",
+                        codigo,
+                    )
+                sys.exit(1)
+
+            # ── 2. Imprimir estado ──────────────────────────────────────────
+            if preview:
+                logger.info("── Filas a enlazar (preview) ────────────────────────")
+                for codigo, rows in preview.items():
+                    spec_id = SNIES_MAP[codigo]
+                    logger.info("  codigo=%s → specialization_id=%s (%d filas)", codigo, spec_id, len(rows))
+                    for r in rows:
+                        logger.info(
+                            "    id=%-8s anio=%s nombre_programa=%r spec_actual=%s",
+                            r["id"], r["anio"], r.get("nombre_programa", ""), r["specialization_id"],
+                        )
+                logger.info("────────────────────────────────────────────────────")
+            if skipped:
+                logger.info("  Códigos ya enlazados (omitidos): %s", sorted(skipped))
+
+            if not preview:
+                logger.info("Nada que hacer: todos los códigos ya están enlazados.")
+                if dry_run:
+                    logger.info("Mode: dry-run")
+                else:
+                    logger.info("Mode: live")
+                return
 
             if dry_run:
                 logger.info("Mode: dry-run")
@@ -187,7 +251,8 @@ def run(*, dry_run: bool, backup_out: Path) -> None:
 
             # ── 4. UPDATE en transacción ────────────────────────────────────
             updated_total = 0
-            for codigo, spec_id in SNIES_MAP.items():
+            for codigo in preview:
+                spec_id = SNIES_MAP[codigo]
                 rows_upd = _run(cur, _SQL_UPDATE, {
                     "spec_id": spec_id,
                     "codigo": codigo,
@@ -197,7 +262,8 @@ def run(*, dry_run: bool, backup_out: Path) -> None:
                 logger.info("  UPDATE codigo=%s → %d filas actualizadas", codigo, len(rows_upd))
 
             # ── 5. Verificación en la misma transacción ─────────────────────
-            for codigo, spec_id in SNIES_MAP.items():
+            for codigo in preview:
+                spec_id = SNIES_MAP[codigo]
                 rows_ok = _run(cur, _SQL_VERIFY, {
                     "spec_id": spec_id,
                     "codigo": codigo,
