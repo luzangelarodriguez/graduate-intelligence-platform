@@ -58,16 +58,65 @@ from ml.academic_relevance_engine import connect  # noqa: E402
 # El valor es el nombre exacto de la asignatura tal como aparece en la BD.
 # ---------------------------------------------------------------------------
 
-_ASIGNATURA_MAP: dict[str, str] = {
-    "pedagogia":               "Didáctica General",
-    "pedagogia infantil":      "Didáctica General",
-    "docencia":                "Didáctica General",
-    "ensenanza":               "Didáctica General",
-    "primera infancia":        "Educación Temprana",
-    "educacion preescolar":    "Educación Temprana",
-    "educacion inicial":       "Educación Temprana",
-    "jardin infantil":         "Educación Temprana",
-    "desarrollo infantil":     "Educación Temprana",
+_ASIGNATURA_MAP_BY_PROGRAM: dict[int, dict[str, str]] = {
+    148: {
+        "pedagogia":               "Didáctica General",
+        "pedagogia infantil":      "Didáctica General",
+        "docencia":                "Didáctica General",
+        "ensenanza":               "Didáctica General",
+        "primera infancia":        "Educación Temprana",
+        "educacion preescolar":    "Educación Temprana",
+        "educacion inicial":       "Educación Temprana",
+        "jardin infantil":         "Educación Temprana",
+        "desarrollo infantil":     "Educación Temprana",
+    },
+    149: {
+        "contabilidad":            "Contabilidad Financiera",
+        "niif":                    "Contabilidad Financiera II",
+        "costos":                  "Contabilidad de Costos I",
+        "presupuesto":             "Presupuestos",
+        "impuestos":               "Tributaria I",
+        "tributario":              "Tributaria I",
+        "impuesto de renta":       "Tributaria II",
+        "auditoria":               "Revisoría Fiscal",
+        "revisor fiscal":          "Revisoría Fiscal",
+        "siigo":                   "Contabilidad Financiera",
+        "nomina":                  "Contabilidad Financiera III",
+        "excel":                   "Dirección Financiera",
+        "contador publico":        "Práctica Profesional",
+        "ifrs":                    "Práctica Profesional",
+        "conciliacion bancaria":   "Práctica Profesional",
+        "tesoreria":               "Práctica Profesional",
+        "helisa":                  "Práctica Profesional",
+        "alegra":                  "Práctica Profesional",
+        "world office":            "Práctica Profesional",
+    },
+    150: {
+        "seguridad industrial":                                "Seguridad Industrial I (Peligros de Seguridad)",
+        "inspeccion de seguridad":                            "Seguridad Industrial I (Peligros de Seguridad)",
+        "higiene":                                            "Higiene Industrial I (Peligros Físicos)",
+        "trabajo en alturas":                                 "Seguridad Industrial II (Tareas de Alto Riesgo)",
+        "matriz de riesgos":                                  "Identificación de peligros y valoración de riesgos",
+        "valoracion de riesgos":                              "Identificación de peligros y valoración de riesgos",
+        "analisis de riesgo":                                 "Identificación de peligros y valoración de riesgos",
+        "riesgo laboral":                                     "Identificación de peligros y valoración de riesgos",
+        "medicina del trabajo":                               "Medicina Preventiva en el Trabajo",
+        "medicina laboral":                                   "Medicina Preventiva en el Trabajo",
+        "promocion de la salud":                              "Medicina Preventiva en el Trabajo",
+        "accidente de trabajo":                               "Legislación de la Seguridad y Salud en el Trabajo",
+        "copasst":                                            "Gestión de la Seguridad y Salud en el Trabajo",
+        "sg-sst":                                             "Gestión de la Seguridad y Salud en el Trabajo",
+        "sgsst":                                             "Gestión de la Seguridad y Salud en el Trabajo",
+        "sistema de gestion de seguridad y salud en el trabajo": "Gestión de la Seguridad y Salud en el Trabajo",
+        "auditoria sst":                                      "Gestión de la Seguridad y Salud en el Trabajo",
+        "gestion del riesgo":                                 "Gestión del Riesgo en Emergencias y Desastres",
+        "brigada de emergencia":                              "Gestión del Riesgo en Emergencias y Desastres",
+        "hse":                                                "Práctica Profesional",
+        "arl":                                                "Práctica Profesional",
+        "indicadores sst":                                    "Práctica Profesional",
+        "examenes medicos ocupacionales":                     "Práctica Profesional",
+        "inspeccion de puestos de trabajo":                   "Práctica Profesional",
+    },
 }
 
 # ---------------------------------------------------------------------------
@@ -258,6 +307,15 @@ def run(
     skills = load_skills_file(program_id, skills_file)
     mode = "live" if apply else "dry-run"
 
+    asig_map = _ASIGNATURA_MAP_BY_PROGRAM.get(program_id)
+    if asig_map is None:
+        print(
+            f"ERROR: program_id={program_id} no tiene mapa de asignaturas en "
+            f"_ASIGNATURA_MAP_BY_PROGRAM — agrégalo al script antes de continuar.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     conn = connect()
     if not apply:
         conn.set_session(readonly=True)
@@ -267,10 +325,10 @@ def run(
             prog_name = _check_program_exists(cur, program_id)
 
             # Resolve microcurriculo_id for each distinct mapped asignatura
-            needed_asigs = {_ASIGNATURA_MAP[_norm(sk)] for sk, _ in skills
-                            if _norm(sk) in _ASIGNATURA_MAP}
+            needed_asigs = {asig_map[_norm(sk)] for sk, _ in skills
+                            if _norm(sk) in asig_map}
             # Also check skills not in the map — will abort below
-            unknown = [(sk, orig) for sk, orig in skills if _norm(sk) not in _ASIGNATURA_MAP]
+            unknown = [(sk, orig) for sk, orig in skills if _norm(sk) not in asig_map]
 
             asig_to_mc_id: dict[str, int] = {}
             for asig_name in needed_asigs:
@@ -286,13 +344,13 @@ def run(
         with conn.cursor() as cur:
             for skill_raw, origen in skills:
                 skill_norm = _norm(skill_raw)
-                if skill_norm not in _ASIGNATURA_MAP:
+                if skill_norm not in asig_map:
                     errors.append(
                         f"  Skill {skill_raw!r} no tiene asignatura mapeada en "
-                        f"_ASIGNATURA_MAP — agrégala al mapa del script."
+                        f"_ASIGNATURA_MAP_BY_PROGRAM[{program_id}] — agrégala al mapa del script."
                     )
                     continue
-                asig_name = _ASIGNATURA_MAP[skill_norm]
+                asig_name = asig_map[skill_norm]
                 mc_id = asig_to_mc_id[asig_name]
 
                 if _already_exists(cur, mc_id, skill_norm):

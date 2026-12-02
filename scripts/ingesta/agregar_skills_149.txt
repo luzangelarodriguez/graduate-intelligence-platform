@@ -1,0 +1,19 @@
+contabilidad|curriculo
+niif|curriculo
+costos|curriculo
+presupuesto|curriculo
+impuestos|curriculo
+tributario|curriculo
+impuesto de renta|curriculo
+auditoria|curriculo
+revisor fiscal|curriculo
+siigo|curriculo
+nomina|curriculo
+excel|curriculo
+contador publico|perfil_egreso
+ifrs|perfil_egreso
+conciliacion bancaria|perfil_egreso
+tesoreria|perfil_egreso
+helisa|perfil_egreso
+alegra|perfil_egreso
+world office|perfil_egreso
