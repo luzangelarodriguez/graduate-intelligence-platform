@@ -24,6 +24,11 @@ on:
         required: false
         default: true
         type: boolean
+      guard_max_rows:
+        description: "Límite máximo de filas a borrar (GUARD_MAX_ROWS)"
+        required: false
+        default: "260"
+        type: string
 
 concurrency:
   group: limpiar-skill-proteccion-datos-manual
@@ -36,6 +41,7 @@ jobs:
     env:
       PYTHONUNBUFFERED: "1"
       LIMPIAR_DRY_RUN: ${{ github.event.inputs.dry_run }}
+      LIMPIAR_GUARD_MAX_ROWS: ${{ github.event.inputs.guard_max_rows }}
 
     steps:
       - name: Checkout
@@ -49,6 +55,13 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Validate guard_max_rows
+        run: |
+          if ! echo "$LIMPIAR_GUARD_MAX_ROWS" | grep -qE '^[1-9][0-9]{0,3}$'; then
+            echo "ERROR: guard_max_rows must be a 1-4 digit positive integer, got: $LIMPIAR_GUARD_MAX_ROWS"
+            exit 1
+          fi
+
       - name: Run limpiar skill proteccion de datos
         shell: bash
         env:
@@ -56,7 +69,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          ARGS=()
+          ARGS=(--guard-max-rows "$LIMPIAR_GUARD_MAX_ROWS")
           if [ "$LIMPIAR_DRY_RUN" = "true" ]; then
             : # dry-run is the default; no extra flag needed
           else
@@ -65,7 +78,8 @@ jobs:
           fi
 
           echo "=== limpiar_skill_proteccion_datos config ==="
-          echo "  dry_run : $LIMPIAR_DRY_RUN"
+          echo "  dry_run       : $LIMPIAR_DRY_RUN"
+          echo "  guard_max_rows: $LIMPIAR_GUARD_MAX_ROWS"
           echo "============================================="
 
           python scripts/ingesta/limpiar_skill_proteccion_datos.py "${ARGS[@]}" \
