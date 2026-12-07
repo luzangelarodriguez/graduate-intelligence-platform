@@ -1,0 +1,104 @@
+name: Limpiar Skill Proteccion Datos (Manual)
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "Limpiar Skill Proteccion Datos (Manual)" → Run workflow.
+#
+# Modos seguros:
+#   dry_run=true  (default): simula la limpieza; no escribe nada en la BD.
+#   dry_run=false           : aplica DELETE con --apply CARGAR; sube backup JSON.
+#
+# Criterio de borrado: re-extracción con taxonomía corregida sobre
+# description+responsibilities+requirements de cada vacante.
+# Se borra solo si la skill ya NO se produce (falso positivo confirmado).
+# Las filas con mención real se conservan.
+#
+# Causa: alias "privacidad"/"privacy" en domain_taxonomy.py causó 54 filas
+# falsas en job_skills (progs 148/149/150) vía pie de Computrabajo.
+# Alias eliminados en PR fix/taxonomy-privacidad-alias.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry-run: lee BD pero no escribe cambios (default TRUE)"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: limpiar-skill-proteccion-datos-manual
+  cancel-in-progress: false
+
+jobs:
+  limpiar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUNBUFFERED: "1"
+      LIMPIAR_DRY_RUN: ${{ github.event.inputs.dry_run }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run limpiar skill proteccion de datos
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+
+          ARGS=()
+          if [ "$LIMPIAR_DRY_RUN" = "true" ]; then
+            : # dry-run is the default; no extra flag needed
+          else
+            ARGS+=(--apply CARGAR)
+            ARGS+=(--backup-out /tmp)
+          fi
+
+          echo "=== limpiar_skill_proteccion_datos config ==="
+          echo "  dry_run : $LIMPIAR_DRY_RUN"
+          echo "============================================="
+
+          python scripts/ingesta/limpiar_skill_proteccion_datos.py "${ARGS[@]}" \
+            2>&1 | tee /tmp/limpiar_skill_output.txt
+
+          # Verificación estricta del modo reportado.
+          if [ "$LIMPIAR_DRY_RUN" = "true" ]; then
+            EXPECTED_MODE="Mode: dry-run"
+          else
+            EXPECTED_MODE="Mode: apply"
+          fi
+
+          if ! grep -qF "$EXPECTED_MODE" /tmp/limpiar_skill_output.txt 2>/dev/null; then
+            echo "ERROR: modo esperado '$EXPECTED_MODE' no encontrado en la salida." >&2
+            head -30 /tmp/limpiar_skill_output.txt >&2
+            exit 1
+          fi
+          echo "Mode check OK: '$EXPECTED_MODE' confirmado."
+
+      - name: Upload output log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: limpiar-skill-output-${{ github.run_id }}
+          path: /tmp/limpiar_skill_output.txt
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Upload backup JSON
+        if: ${{ github.event.inputs.dry_run == 'false' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: limpiar-skill-backup-${{ github.run_id }}
+          path: /tmp/limpiar_skill_proteccion_datos_*.json
+          retention-days: 90
+          if-no-files-found: warn
