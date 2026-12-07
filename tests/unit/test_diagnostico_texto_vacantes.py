@@ -23,9 +23,11 @@ import re as _re
 
 import scripts.diag.diagnostico_texto_vacantes as _diag_mod
 from scripts.diag.diagnostico_texto_vacantes import (
+    classify_privacy_presence,
     detect_boilerplate,
     mask_pii,
     normalize_line,
+    skill_in_stored_list,
     top_ngrams_uncovered,
 )
 
@@ -277,7 +279,8 @@ class TestSqlPlaceholders(unittest.TestCase):
         ("_SQL_MATCHES",         {"program_id": 150}),
         ("_SQL_JOB_EMPLEOS",     {"ids": ["1", "2"]}),
         ("_SQL_JOB_JOBS",        {"ids": ["1", "2"]}),
-        ("_SQL_PROGRAM_SKILLS",  {"program_id": 150}),
+        ("_SQL_PROGRAM_SKILLS",   {"program_id": 150}),
+        ("_SQL_I_MARKET_SAMPLE", {"program_id": 150}),
         # _SQL_TABLE_EXISTS uses %s positional, not %(key)s — tested separately
     ]
 
@@ -363,6 +366,67 @@ class TestNoBadPercent(unittest.TestCase):
             [],
             "Se encontro %% fuera de constantes _SQL_*:\n" + "\n".join(violations),
         )
+
+
+# ---------------------------------------------------------------------------
+# 7. Sección I — funciones puras
+# ---------------------------------------------------------------------------
+
+class TestSectionIPure(unittest.TestCase):
+
+    def test_skill_in_stored_list_found_exact(self):
+        self.assertTrue(skill_in_stored_list(["proteccion de datos", "Python"], "proteccion de datos"))
+
+    def test_skill_in_stored_list_found_accents(self):
+        # "Protección de Datos" normalizes to "proteccion de datos"
+        self.assertTrue(skill_in_stored_list(["Protección de Datos"], "proteccion de datos"))
+
+    def test_skill_in_stored_list_not_found(self):
+        self.assertFalse(skill_in_stored_list(["Python", "SQL"], "proteccion de datos"))
+
+    def test_skill_in_stored_list_empty(self):
+        self.assertFalse(skill_in_stored_list([], "proteccion de datos"))
+
+    def test_classify_both(self):
+        result = classify_privacy_presence(
+            frozenset(["proteccion de datos"]),
+            frozenset(["proteccion de datos"]),
+            "proteccion de datos",
+        )
+        self.assertEqual(result, "both")
+
+    def test_classify_only_stored(self):
+        result = classify_privacy_presence(
+            frozenset(["proteccion de datos"]),
+            frozenset(),
+            "proteccion de datos",
+        )
+        self.assertEqual(result, "only_stored")
+
+    def test_classify_only_reext(self):
+        result = classify_privacy_presence(
+            frozenset(),
+            frozenset(["proteccion de datos"]),
+            "proteccion de datos",
+        )
+        self.assertEqual(result, "only_reext")
+
+    def test_classify_neither(self):
+        result = classify_privacy_presence(
+            frozenset(["python"]),
+            frozenset(["sql"]),
+            "proteccion de datos",
+        )
+        self.assertEqual(result, "neither")
+
+    def test_classify_target_not_privacy(self):
+        # Works for any target_norm, not just privacy
+        result = classify_privacy_presence(
+            frozenset(["excel", "python"]),
+            frozenset(["excel"]),
+            "excel",
+        )
+        self.assertEqual(result, "both")
 
 
 if __name__ == "__main__":

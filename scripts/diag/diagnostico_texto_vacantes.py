@@ -19,6 +19,8 @@ Secciones:
      F1 máximo teórico con 169 skills); score semántico no almacenado en BD
   H. Efecto del boilerplate en memoria: skills perdidas, vacantes afectadas,
      F1 recalculado con texto limpio, 3 ejemplos antes/después por fuente
+  I. Análisis skill 'protección de datos': cómo la cuenta el API, stored vs
+     re-extracción, alias disparador, efecto boilerplate en taxonomía completa
 
 Uso:
     python scripts/diag/diagnostico_texto_vacantes.py --program-id 150
@@ -125,6 +127,46 @@ SELECT EXISTS (
     SELECT FROM information_schema.tables
     WHERE table_schema = 'public' AND table_name = %s
 ) AS ok
+"""
+
+# Reproduce el _MARKET_SAMPLE_CTE de api/market_sample.py (readonly)
+_SQL_I_MARKET_SAMPLE = """
+WITH
+    latest_runs AS (
+        SELECT especializacion_id, MAX(run_id) AS run_id
+        FROM ml_program_job_matches
+        GROUP BY especializacion_id
+    ),
+    ranked AS (
+        SELECT
+            m.id               AS match_id,
+            m.especializacion_id,
+            m.empleo_id,
+            m.skills_empleo,
+            m.relevance_label,
+            m.role_alignment,
+            m.score_match,
+            RANK() OVER (
+                PARTITION BY m.empleo_id
+                ORDER BY m.role_alignment DESC
+            ) AS rnk,
+            COALESCE(j.description, '') AS job_text,
+            COALESCE(j.title, '') AS title,
+            COALESCE(j.source, 'jobs') AS source
+        FROM ml_program_job_matches m
+        JOIN latest_runs lr
+          ON lr.especializacion_id = m.especializacion_id
+         AND lr.run_id = m.run_id
+        JOIN jobs j ON j.id::text = m.empleo_id
+        WHERE m.role_alignment IS NOT NULL
+          AND m.empleo_id IS NOT NULL
+          AND COALESCE(j.activo, TRUE) = TRUE
+    )
+SELECT *
+FROM ranked
+WHERE especializacion_id = %(program_id)s
+  AND rnk = 1
+ORDER BY score_match DESC NULLS LAST
 """
 
 
@@ -259,6 +301,35 @@ def _build_covered_ngrams(
             for i in range(len(tokens) - n + 1):
                 covered.add(" ".join(tokens[i : i + n]))
     return frozenset(covered)
+
+
+# ---------------------------------------------------------------------------
+# Pure helpers para sección I (testables sin BD)
+# ---------------------------------------------------------------------------
+
+def skill_in_stored_list(skills: list[str], target_norm: str) -> bool:
+    """True si algún skill de la lista iguala target_norm al normalizarse."""
+    return any(_strip_accents(sk.lower()) == target_norm for sk in skills)
+
+
+def classify_privacy_presence(
+    stored_norm: frozenset[str],
+    reext_norm: frozenset[str],
+    target_norm: str,
+) -> str:
+    """
+    Clasifica si target_norm aparece en stored_norm y/o reext_norm.
+    Returns "both" | "only_stored" | "only_reext" | "neither".
+    """
+    in_stored = target_norm in stored_norm
+    in_reext = target_norm in reext_norm
+    if in_stored and in_reext:
+        return "both"
+    if in_stored:
+        return "only_stored"
+    if in_reext:
+        return "only_reext"
+    return "neither"
 
 
 # ---------------------------------------------------------------------------
@@ -850,6 +921,230 @@ def _section_h(
             print(f"  DESPUES:\n    {clean[:600]}")
 
 
+def _section_i(conn: Any, program_id: int, program_skills: set[str]) -> None:
+    """
+    Sección I: skill 'protección de datos' — taxonomía vs boilerplate.
+
+    Fuente del market_sample: ml_program_job_matches JOIN jobs (solo tabla jobs).
+    _MARKET_SAMPLE_CTE (api/market_sample.py):
+      1. latest_runs: MAX(run_id) por programa.
+      2. ranked: RANK() OVER (PARTITION BY empleo_id ORDER BY role_alignment DESC).
+         Cada empleo solo cuenta para el programa con mayor role_alignment (dedup).
+      3. rnk=1, role_alignment IS NOT NULL, COALESCE(activo, TRUE)=TRUE.
+      n_matches en process_job_skill_rows = vacantes con skills_empleo no vacío.
+    """
+    import json as _json
+
+    try:
+        from scrapers.normalization.normalize_skills import extract_skills as _extract_skills
+        from scrapers.taxonomy.domain_taxonomy import normalize_text as _norm_tax
+    except ImportError:
+        try:
+            from normalization.normalize_skills import extract_skills as _extract_skills  # type: ignore
+            from taxonomy.domain_taxonomy import normalize_text as _norm_tax  # type: ignore
+        except ImportError:
+            print("\n[I] SKIP: no se pudo importar scrapers.normalization.normalize_skills")
+            return
+
+    print("\n[I] ANÁLISIS SKILL 'PROTECCIÓN DE DATOS' — TAXONOMÍA vs BOILERPLATE")
+    print("-" * 70)
+
+    # --- I1 ---
+    print("\n[I1] Cómo cuenta api/skills_analysis_logic.py")
+    print(
+        "  Fuente: ml_program_job_matches JOIN jobs (solo tabla jobs — no empleos).\n"
+        "  CTE api/market_sample.py: RANK() OVER (PARTITION BY empleo_id\n"
+        "    ORDER BY role_alignment DESC) — cada vacante cuenta para UN solo programa.\n"
+        "  Filtros: rnk=1, role_alignment IS NOT NULL, COALESCE(activo, TRUE)=TRUE.\n"
+        "  n_matches en process_job_skill_rows = vacantes con skills_empleo no vacio."
+    )
+    rows_i = _query(conn, _SQL_I_MARKET_SAMPLE, {"program_id": program_id})
+    n_total_i = len(rows_i)
+    n_with_sk = sum(
+        1 for r in rows_i
+        if r.get("skills_empleo") and r["skills_empleo"] not in ([], "[]")
+    )
+    print(f"  n_vacantes_muestra (rnk=1)             : {n_total_i}")
+    print(f"  n_matches (con skills_empleo no vacio) : {n_with_sk}")
+    if not rows_i:
+        print("  (sin vacantes en el market_sample para este programa)")
+        return
+
+    # Build boilerplate sets per source (market_sample uses only jobs table)
+    source_texts_i: dict[str, list[str]] = defaultdict(list)
+    for r in rows_i:
+        source_texts_i[r.get("source") or "jobs"].append(r.get("job_text") or "")
+
+    bl_per_src_i: dict[str, set[str]] = {}
+    for src_k, texts_k in source_texts_i.items():
+        jl_k = [
+            [normalize_line(ln) for ln in re.split(r"[.!?\n]", t) if ln.strip()]
+            for t in texts_k
+        ]
+        bl_k = detect_boilerplate(jl_k, min_pct=0.25)
+        bl_per_src_i[src_k] = {line for line, _, _ in bl_k}
+
+    _PRIV_NORMS = frozenset({"proteccion de datos", "habeas data", "privacidad", "privacy"})
+    _PRIV_KWS = ("datos", "privacidad", "habeas", "proteccion")
+
+    # Single pass: collect stats for I2-I5
+    src_total: Counter[str] = Counter()
+    src_priv_stored: Counter[str] = Counter()
+    n_both = n_only_stored = n_only_reext = n_neither = 0
+    n_only_bp = 0
+    examples_i4: list[tuple] = []
+    skills_bp_only: Counter[str] = Counter()
+    alias_for_sk: dict[str, Counter] = defaultdict(Counter)
+
+    for r in rows_i:
+        src = r.get("source") or "jobs"
+        jid = str(r.get("empleo_id") or "")
+        job_text = r.get("job_text") or ""
+        bl_set = bl_per_src_i.get(src, set())
+
+        se = r.get("skills_empleo")
+        if isinstance(se, str):
+            try:
+                se = _json.loads(se)
+            except Exception:
+                se = []
+        se = se or []
+        sk_stored_norms = frozenset(_strip_accents(sk.lower()) for sk in se)
+
+        # I2
+        src_total[src] += 1
+        if any(p in sk_stored_norms for p in _PRIV_NORMS):
+            src_priv_stored[src] += 1
+
+        # Strip boilerplate
+        trunc = job_text[:3000]
+        parts = re.split(r"([.!?\n])", trunc)
+        clean_parts_i: list[str] = []
+        ii = 0
+        while ii < len(parts):
+            tp = parts[ii]
+            dl = parts[ii + 1] if ii + 1 < len(parts) else ""
+            nm = normalize_line(tp)
+            if nm in bl_set and nm.strip():
+                pass
+            else:
+                clean_parts_i.append(tp + dl)
+            ii += 2
+        clean_text = "".join(clean_parts_i)
+
+        # Re-extract from original and clean
+        reext_full = _extract_skills(trunc)
+        reext_clean = _extract_skills(clean_text)
+
+        # I3
+        reext_priv_norms = frozenset(
+            _strip_accents(sm.skill_normalized.lower())
+            for sm in reext_full
+            if any(kw in _strip_accents(sm.skill_normalized.lower()) for kw in _PRIV_KWS)
+        )
+        cat = classify_privacy_presence(sk_stored_norms, reext_priv_norms, "proteccion de datos")
+        if cat == "both":
+            n_both += 1
+        elif cat == "only_stored":
+            n_only_stored += 1
+        elif cat == "only_reext":
+            n_only_reext += 1
+        else:
+            n_neither += 1
+
+        # I4
+        priv_matches = [
+            sm for sm in reext_full
+            if any(kw in _strip_accents(sm.skill_normalized.lower()) for kw in _PRIV_KWS)
+        ]
+        if priv_matches:
+            norm_full = _norm_tax(trunc)
+            triggers: list[tuple[str, str, bool]] = []
+            for sm_p in priv_matches:
+                alias_p = sm_p.skill_original
+                idx_p = norm_full.find(alias_p)
+                ctx_p = ""
+                if idx_p >= 0:
+                    ctx_p = mask_pii(norm_full[max(0, idx_p - 75): idx_p + len(alias_p) + 75])
+                sent_norm_p = ""
+                for sent_p in re.split(r"[.!?\n]", trunc):
+                    if alias_p in _norm_tax(sent_p):
+                        sent_norm_p = normalize_line(sent_p)
+                        break
+                in_bp_p = bool(sent_norm_p) and any(
+                    sent_norm_p.startswith(bl[:40]) or bl.startswith(sent_norm_p[:40])
+                    for bl in bl_set
+                )
+                triggers.append((alias_p, ctx_p, in_bp_p))
+            all_bp = all(t[2] for t in triggers)
+            if all_bp:
+                n_only_bp += 1
+            if len(examples_i4) < 10:
+                examples_i4.append((jid, src, triggers, all_bp))
+
+        # I5
+        sk_full_map = {sm.skill_normalized: sm.skill_original for sm in reext_full}
+        sk_clean_set = {sm.skill_normalized for sm in reext_clean}
+        for sk_name, alias_sk in sk_full_map.items():
+            if sk_name not in sk_clean_set:
+                skills_bp_only[sk_name] += 1
+                alias_for_sk[sk_name][alias_sk] += 1
+
+    # --- Print I2 ---
+    n_priv_stored = sum(src_priv_stored.values())
+    print("\n[I2] Vacantes con skill privacidad en skills_empleo (BD)")
+    print(f"  {'fuente':20} {'total':7} {'priv_BD':8}")
+    for src_k in sorted(src_total):
+        t_k = src_total[src_k]
+        p_k = src_priv_stored.get(src_k, 0)
+        print(f"  {src_k:20} {t_k:7d} {p_k:8d}  ({100*p_k/max(t_k,1):.0f}%)")
+    print(f"  {'TOTAL':20} {n_total_i:7d} {n_priv_stored:8d}  ({100*n_priv_stored/max(n_total_i,1):.0f}%)")
+
+    # --- Print I3 ---
+    print("\n[I3] Stored (BD) vs re-extracción taxonomía actual (jobs.description)")
+    print(f"  Ambos (BD y re-extraccion)        : {n_both}")
+    print(f"  Solo en BD (texto pudo cambiar?)   : {n_only_stored}")
+    print(f"  Solo en re-extraccion              : {n_only_reext}")
+    print(f"  Ninguno                            : {n_neither}")
+    if n_only_stored > 0:
+        print("  AVISO: skill en BD no replicada — posible cambio de texto en jobs.description.")
+
+    # --- Print I4 ---
+    n_priv_reext = n_both + n_only_reext
+    print("\n[I4] Alias disparador y boilerplate (vacantes con privacidad en re-extracción)")
+    print(f"  Vacantes con privacidad en re-extraccion: {n_priv_reext}")
+    print(f"  De esas, disparador SOLO en boilerplate : {n_only_bp}")
+    for jid_e, src_e, triggers_e, all_bp_e in examples_i4[:10]:
+        bp_mark = "[BP]" if all_bp_e else "    "
+        for alias_e, ctx_e, _ in triggers_e[:2]:
+            print(f"  {jid_e:>12} {src_e:12.12} {bp_mark} alias={alias_e:20.20}  ...{ctx_e[:75]}...")
+
+    # --- Print I5 ---
+    print("\n[I5] Skills que existen solo por boilerplate (taxonomia completa, top 30)")
+    print(f"  {'skill':50} {'vacantes':8} {'alias':30} *prog")
+    for sk_name, cnt_sk in skills_bp_only.most_common(30):
+        sk_norm_i5 = _strip_accents(sk_name.lower())
+        mark_sk = " *" if sk_norm_i5 in program_skills else ""
+        top_a = alias_for_sk[sk_name].most_common(1)
+        alias_str = top_a[0][0] if top_a else "?"
+        print(f"  {sk_name:50.50} {cnt_sk:8d} {alias_str:30.30}{mark_sk}")
+
+    # --- Print I6 ---
+    pct_bp = 100 * n_only_bp / max(n_priv_reext, 1)
+    top_aliases = [a for a, _ in alias_for_sk.get("proteccion de datos", Counter()).most_common(5)]
+    print("\n[I6] Resumen (10 lineas)")
+    print(f"  1. Causa: alias en pie de pagina Computrabajo -> skill 'proteccion de datos'.")
+    print(f"  2. Market_sample (rnk=1, activo, role_align IS NOT NULL): {n_total_i} vacantes.")
+    print(f"  3. Skill privacidad en BD: {n_priv_stored} ({100*n_priv_stored/max(n_total_i,1):.0f}% de muestra).")
+    print(f"  4. Skill privacidad en re-extraccion: {n_priv_reext} ({100*n_priv_reext/max(n_total_i,1):.0f}% de muestra).")
+    print(f"  5. De re-extraidas, disparador solo en boilerplate: {n_only_bp} ({pct_bp:.0f}%).")
+    print(f"  6. Causa CONFIRMADA: {'SI' if pct_bp >= 50 else 'PARCIAL - ver I3/I4'}.")
+    print(f"  7. Aliases sospechosos: {', '.join(top_aliases) if top_aliases else 'ver I4'}.")
+    print(f"  8. Skills totales afectadas por boilerplate en muestra: {len(skills_bp_only)}.")
+    print(f"  9. Recomendacion: filtrar oraciones boilerplate antes de llamar a extract_skills.")
+    print(f" 10. Para fix: excluir vacantes con privacidad solo en boilerplate.")
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -897,6 +1192,7 @@ def main() -> None:
         _section_f(matches, job_details)
         _section_g(matches, job_details, program_skills)
         _section_h(matches, job_details, program_skills)
+        _section_i(conn, program_id, program_skills)
 
     finally:
         conn.rollback()
