@@ -39,7 +39,9 @@ if str(ROOT_DIR) not in sys.path:
 
 import psycopg2
 import psycopg2.extras
+from psycopg2.extras import RealDictCursor
 
+from backend.database_config import get_connection_parameters
 from scrapers.normalization.normalize_skills import extract_skills
 
 # ---------------------------------------------------------------------------
@@ -155,14 +157,22 @@ def breakdown_by_program(
 # ---------------------------------------------------------------------------
 
 def _connect(readonly: bool = True) -> psycopg2.extensions.connection:
-    db_url = (
-        os.environ.get("RAILWAY_DATABASE_URL")
-        or os.environ.get("DATABASE_URL")
-        or getpass.getpass("DATABASE_URL postgresql://...> ")
+    if not (os.environ.get("RAILWAY_DATABASE_URL") or os.environ.get("DATABASE_URL")):
+        db_url = getpass.getpass("DATABASE_URL postgresql://...> ")
+        if not db_url:
+            sys.exit("ERROR: DATABASE_URL vacío.")
+        os.environ["DATABASE_URL"] = db_url
+    cfg = get_connection_parameters()
+    conn = psycopg2.connect(
+        host=str(cfg["host"]),
+        port=int(cfg["port"]),
+        dbname=str(cfg["database"]),
+        user=str(cfg["user"]),
+        password=str(cfg["password"]),
+        sslmode=str(cfg["sslmode"]),
+        connect_timeout=int(cfg["connect_timeout"]),
+        cursor_factory=RealDictCursor,
     )
-    if not db_url:
-        sys.exit("ERROR: DATABASE_URL vacío.")
-    conn = psycopg2.connect(db_url, cursor_factory=psycopg2.extras.RealDictCursor)
     conn.set_session(readonly=readonly)
     return conn
 

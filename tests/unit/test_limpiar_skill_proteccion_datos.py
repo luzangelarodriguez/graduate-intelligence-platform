@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
 if str(ROOT_DIR) not in sys.path:
@@ -119,3 +120,43 @@ class TestBreakdownByProgram:
 
     def test_empty_rows(self) -> None:
         assert breakdown_by_program([], {}) == {}
+
+
+class TestConnect:
+    _MOCK_CFG = {
+        "host": "host", "port": 5432, "database": "db",
+        "user": "user", "password": "pass",
+        "sslmode": "require", "connect_timeout": 10,
+    }
+
+    def test_uses_get_connection_parameters_not_dsn(self, monkeypatch) -> None:
+        """_connect must call psycopg2.connect with keyword args, not a raw DSN string."""
+        monkeypatch.setenv("RAILWAY_DATABASE_URL", "postgres://user:pass@host:5432/db")
+        mock_conn = MagicMock()
+        with patch(
+            "scripts.ingesta.limpiar_skill_proteccion_datos.get_connection_parameters",
+            return_value=self._MOCK_CFG,
+        ), patch(
+            "scripts.ingesta.limpiar_skill_proteccion_datos.psycopg2.connect",
+            return_value=mock_conn,
+        ) as mock_connect:
+            from scripts.ingesta import limpiar_skill_proteccion_datos as mod
+            mod._connect(readonly=True)
+            call_args = mock_connect.call_args
+            assert call_args is not None
+            assert len(call_args.args) == 0, "psycopg2.connect must not be called with positional DSN string"
+
+    def test_dry_run_uses_readonly_true(self, monkeypatch) -> None:
+        """In dry-run mode, connection must be readonly=True."""
+        monkeypatch.setenv("RAILWAY_DATABASE_URL", "postgres://user:pass@host:5432/db")
+        mock_conn = MagicMock()
+        with patch(
+            "scripts.ingesta.limpiar_skill_proteccion_datos.get_connection_parameters",
+            return_value=self._MOCK_CFG,
+        ), patch(
+            "scripts.ingesta.limpiar_skill_proteccion_datos.psycopg2.connect",
+            return_value=mock_conn,
+        ):
+            from scripts.ingesta import limpiar_skill_proteccion_datos as mod
+            mod._connect(readonly=True)
+            mock_conn.set_session.assert_called_once_with(readonly=True)
