@@ -21,6 +21,8 @@ Secciones:
      F1 recalculado con texto limpio, 3 ejemplos antes/después por fuente
   I. Análisis skill 'protección de datos': cómo la cuenta el API, stored vs
      re-extracción, alias disparador, efecto boilerplate en taxonomía completa
+  I7. Origen real de 'proteccion de datos' en job_skills (programas 148/149/150):
+      job_skills vs text_extract, alias por columna, vacantes sin subcadena
 
 Uso:
     python scripts/diag/diagnostico_texto_vacantes.py --program-id 150
@@ -167,6 +169,19 @@ FROM ranked
 WHERE especializacion_id = %(program_id)s
   AND rnk = 1
 ORDER BY score_match DESC NULLS LAST
+"""
+
+_SQL_I7_JOB_TEXT = """
+SELECT *
+FROM jobs
+WHERE id::text = ANY(%(job_ids)s)
+"""
+
+_SQL_I7_JOB_SKILLS_PRIV = """
+SELECT *
+FROM job_skills
+WHERE job_id::text = ANY(%(job_ids)s)
+ORDER BY job_id::text
 """
 
 
@@ -330,6 +345,22 @@ def classify_privacy_presence(
     if in_reext:
         return "only_reext"
     return "neither"
+
+
+def privacy_substrings_in_text(normalized_text: str, terms: frozenset) -> frozenset:
+    """Returns subset of `terms` found as substrings in `normalized_text`."""
+    return frozenset(t for t in terms if t in normalized_text)
+
+
+def classify_skill_origin(in_job_skills: bool, in_text_extract: bool) -> str:
+    """Returns 'job_skills' | 'text_extract' | 'both' | 'unknown'."""
+    if in_job_skills and in_text_extract:
+        return "both"
+    if in_job_skills:
+        return "job_skills"
+    if in_text_extract:
+        return "text_extract"
+    return "unknown"
 
 
 # ---------------------------------------------------------------------------
@@ -1146,6 +1177,227 @@ def _section_i(conn: Any, program_id: int, program_skills: set[str]) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Section I7
+# ---------------------------------------------------------------------------
+
+def _section_i7(conn: Any) -> None:
+    """
+    Sección I7: origen real de 'proteccion de datos' en job_skills/skills_empleo.
+
+    load_jobs (ml/academic_relevance_engine.py):
+      text = title + (description+responsibilities+requirements)[:3000]
+             + " ".join(db_skills)   (truncado a 3500)
+      skills_empleo = sorted(set(job_skills.canonical) | set(extract_skills_by_lookup(text)))
+    Analiza programas 148, 149, 150 independientemente del --program-id.
+    """
+    import json as _json
+    import hashlib
+
+    try:
+        from scrapers.normalization.normalize_skills import extract_skills as _extract_skills
+    except ImportError:
+        try:
+            from normalization.normalize_skills import extract_skills as _extract_skills  # type: ignore
+        except ImportError:
+            print("\n[I7] SKIP: no se pudo importar scrapers.normalization.normalize_skills")
+            return
+
+    print("\n[I7] ORIGEN REAL DE 'PROTECCION DE DATOS' — job_skills vs text_extract")
+    print("-" * 70)
+    print("  load_jobs: text=title+(desc+resp+req)[:3000]+db_skills[:3500];")
+    print("  skills_empleo=sorted(set(job_skills.canonical)|set(extract_by_lookup(text)))")
+
+    _PRIV_TERMS = frozenset({"privacidad", "privacy", "proteccion de datos",
+                              "habeas data", "datos personales"})
+    _PRIV_KWS = ("datos", "privacidad", "habeas", "proteccion")
+    _PRIV_STORED = frozenset({"proteccion de datos", "habeas data", "privacidad", "privacy"})
+    _TARGET_PROGRAMS = [150, 149, 148]
+
+    i7e_summary: list[tuple] = []
+
+    for pid in _TARGET_PROGRAMS:
+        rows_ms = _query(conn, _SQL_I_MARKET_SAMPLE, {"program_id": pid})
+
+        priv_rows = []
+        for r in rows_ms:
+            se = r.get("skills_empleo")
+            if isinstance(se, str):
+                try:
+                    se = _json.loads(se)
+                except Exception:
+                    se = []
+            se = se or []
+            sk_norms = {_strip_accents(sk.lower()) for sk in se}
+            if any(p in sk_norms for p in _PRIV_STORED):
+                priv_rows.append(r)
+
+        n_priv = len(priv_rows)
+        print(f"\n  Programa {pid}: {n_priv}/{len(rows_ms)} vacantes con privacidad en skills_empleo")
+
+        if not priv_rows:
+            i7e_summary.append((pid, 0, 0, 0.0))
+            continue
+
+        job_ids_p = [str(r.get("empleo_id") or "") for r in priv_rows if r.get("empleo_id")]
+
+        try:
+            text_rows = {r["id"]: r for r in _query(conn, _SQL_I7_JOB_TEXT, {"job_ids": job_ids_p})}
+            text_rows = {str(k): v for k, v in text_rows.items()}
+        except Exception:
+            text_rows = {}
+
+        try:
+            js_all = _query(conn, _SQL_I7_JOB_SKILLS_PRIV, {"job_ids": job_ids_p})
+        except Exception:
+            js_all = []
+
+        js_by_job: dict[str, list] = defaultdict(list)
+        for jsr in js_all:
+            jsr_jid = str(jsr.get("job_id") or "")
+            canon = _strip_accents(str(jsr.get("canonical_skill") or "").lower())
+            if any(kw in canon for kw in _PRIV_KWS):
+                js_by_job[jsr_jid].append(jsr)
+
+        # --- I7a ---
+        n_in_js = sum(1 for jid in job_ids_p if js_by_job.get(jid))
+        n_not_in_js = n_priv - n_in_js
+        print(f"  [I7a] En job_skills (privacidad): {n_in_js}  |  Solo texto: {n_not_in_js}")
+        if n_in_js:
+            canon_ctr: Counter = Counter()
+            date_ctr: Counter = Counter()
+            for jsr_list in js_by_job.values():
+                for jsr in jsr_list:
+                    canon_ctr[str(jsr.get("canonical_skill") or "?")] += 1
+                    dt = str(jsr.get("created_at") or "")[:10]
+                    if dt:
+                        date_ctr[dt] += 1
+            for c_key, c_cnt in canon_ctr.most_common(5):
+                print(f"    canonical_skill='{c_key}': {c_cnt}")
+            for d_key, d_cnt in sorted(date_ctr.items())[-5:]:
+                print(f"    fecha_creacion={d_key}: {d_cnt}")
+        if n_not_in_js:
+            print(f"    -> {n_not_in_js} sin fila job_skills: origen via extract_skills_by_lookup(text)")
+
+        # --- I7b ---
+        print(f"  [I7b] Re-extraccion extract_skills (taxonomia) por variante")
+
+        def _get_text(jid: str, variant: str) -> str:
+            trow = text_rows.get(jid, {})
+            desc = trow.get("description") or ""
+            resp = trow.get("responsibilities") or ""
+            reqs = trow.get("requirements") or ""
+            title_t = trow.get("title") or ""
+            concat = (desc + " " + resp + " " + reqs).strip()
+            if variant == "description":
+                return desc
+            if variant == "responsibilities":
+                return resp
+            if variant == "requirements":
+                return reqs
+            if variant == "concat_full":
+                return concat
+            if variant == "concat_3000":
+                return concat[:3000]
+            js_names = [str(jsr.get("canonical_skill") or "") for jsr in js_all
+                        if str(jsr.get("job_id") or "") == jid]
+            return " ".join(filter(None, [title_t, concat[:3000], " ".join(js_names)]))[:3500]
+
+        variants = [
+            ("description",        "description"),
+            ("responsibilities",   "responsibilities"),
+            ("requirements",       "requirements"),
+            ("desc+resp+req",      "concat_full"),
+            ("desc+resp+req[:3k]", "concat_3000"),
+            ("load_jobs_text",     "load_jobs"),
+        ]
+        variant_counts: dict[str, int] = {}
+        variant_aliases: dict[str, list] = defaultdict(list)
+
+        for v_label, v_key in variants:
+            cnt_v = 0
+            for r in priv_rows:
+                jid = str(r.get("empleo_id") or "")
+                v_text = _get_text(jid, v_key)
+                reext_v = _extract_skills(v_text)
+                if any(any(kw in _strip_accents(sm.skill_normalized.lower()) for kw in _PRIV_KWS)
+                       for sm in reext_v):
+                    cnt_v += 1
+                    for sm in reext_v:
+                        if any(kw in _strip_accents(sm.skill_normalized.lower()) for kw in _PRIV_KWS):
+                            if sm.skill_original not in variant_aliases[v_label]:
+                                variant_aliases[v_label].append(sm.skill_original)
+            variant_counts[v_label] = cnt_v
+
+        for v_label, _ in variants:
+            cnt_v = variant_counts[v_label]
+            aliases_str = ", ".join(variant_aliases[v_label][:3]) or "—"
+            print(f"    {v_label:22.22}: {cnt_v:3d}/{n_priv}  alias={aliases_str}")
+
+        n_explained = max(variant_counts.values()) if variant_counts else 0
+
+        # --- I7c ---
+        print(f"  [I7c] Subcadenas de privacidad por columna")
+        jids_with_substr: set[str] = set()
+        examples_c: list[tuple] = []
+        col_hit_ctr: Counter = Counter()
+
+        for r in priv_rows:
+            jid = str(r.get("empleo_id") or "")
+            trow = text_rows.get(jid, {})
+            for col in ("title", "description", "responsibilities", "requirements"):
+                raw = trow.get(col) or ""
+                norm = _strip_accents(raw.lower())
+                hits = privacy_substrings_in_text(norm, _PRIV_TERMS)
+                if hits:
+                    jids_with_substr.add(jid)
+                    col_hit_ctr[col] += 1
+                    if len(examples_c) < 10:
+                        for h in list(hits)[:1]:
+                            idx = norm.find(h)
+                            if idx >= 0:
+                                ctx = mask_pii(raw[max(0, idx - 75): idx + len(h) + 75])
+                                examples_c.append((jid, col, h, ctx))
+
+        n_with_substr = len(jids_with_substr)
+        n_no_substr = n_priv - n_with_substr
+        for col, cnt_col in col_hit_ctr.most_common():
+            print(f"    {col:15}: {cnt_col} vacantes")
+        print(f"    Con subcadena: {n_with_substr}/{n_priv}  |  Sin ninguna: {n_no_substr}/{n_priv}")
+        for jid_c, col_c, h_c, ctx_c in examples_c[:10]:
+            print(f"    {jid_c:>12} [{col_c:14}] '{h_c}'  ...{ctx_c[:90]}...")
+
+        # --- I7d ---
+        no_substr_jids = [jid for jid in job_ids_p if jid not in jids_with_substr]
+        if no_substr_jids:
+            print(f"  [I7d] Vacantes con skill en BD sin subcadenas ({len(no_substr_jids)})")
+            for jid_d in no_substr_jids[:5]:
+                trow_d = text_rows.get(jid_d, {})
+                full_d = ((trow_d.get("description") or "") + " " +
+                          (trow_d.get("responsibilities") or "") + " " +
+                          (trow_d.get("requirements") or ""))
+                md5_d = hashlib.md5(full_d.encode()).hexdigest()[:8]
+                created_d = str(trow_d.get("created_at") or "?")[:10]
+                updated_d = str(trow_d.get("updated_at") or "?")[:10]
+                in_js_d = bool(js_by_job.get(jid_d))
+                src_d = trow_d.get("source") or "?"
+                print(f"    id={jid_d}  src={src_d}  created={created_d}  updated={updated_d}"
+                      f"  js={in_js_d}  hash={md5_d}")
+            print("    Hipotesis: (1) texto reescrito post-captura; (2) skill agregada por")
+            print("    homologacion/migracion; (3) job_skills insertada con canonical != clave")
+            print("    normalizada; (4) SKILL_ALIASES mapeo un alias que ya no esta en el texto.")
+
+        pct_expl = 100.0 * n_explained / max(n_priv, 1)
+        i7e_summary.append((pid, n_priv, n_explained, pct_expl))
+
+    # --- I7e ---
+    print("\n  [I7e] Correccion del resumen I6 (umbral >=80% para CONFIRMADA)")
+    for pid_e, n_priv_e, n_expl_e, pct_e in i7e_summary:
+        confirmed = pct_e >= 80.0
+        status = "CONFIRMADA: SI" if confirmed else f"NO CONFIRMADA ({pct_e:.0f}% explicado)"
+        print(f"    Programa {pid_e}: {n_expl_e}/{n_priv_e} explicadas -> Causa {status}")
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -1193,6 +1445,7 @@ def main() -> None:
         _section_g(matches, job_details, program_skills)
         _section_h(matches, job_details, program_skills)
         _section_i(conn, program_id, program_skills)
+        _section_i7(conn)
 
     finally:
         conn.rollback()

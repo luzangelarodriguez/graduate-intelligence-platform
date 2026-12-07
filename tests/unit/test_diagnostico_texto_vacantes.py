@@ -24,9 +24,11 @@ import re as _re
 import scripts.diag.diagnostico_texto_vacantes as _diag_mod
 from scripts.diag.diagnostico_texto_vacantes import (
     classify_privacy_presence,
+    classify_skill_origin,
     detect_boilerplate,
     mask_pii,
     normalize_line,
+    privacy_substrings_in_text,
     skill_in_stored_list,
     top_ngrams_uncovered,
 )
@@ -280,7 +282,9 @@ class TestSqlPlaceholders(unittest.TestCase):
         ("_SQL_JOB_EMPLEOS",     {"ids": ["1", "2"]}),
         ("_SQL_JOB_JOBS",        {"ids": ["1", "2"]}),
         ("_SQL_PROGRAM_SKILLS",   {"program_id": 150}),
-        ("_SQL_I_MARKET_SAMPLE", {"program_id": 150}),
+        ("_SQL_I_MARKET_SAMPLE",    {"program_id": 150}),
+        ("_SQL_I7_JOB_TEXT",        {"job_ids": ["1", "2"]}),
+        ("_SQL_I7_JOB_SKILLS_PRIV", {"job_ids": ["1", "2"]}),
         # _SQL_TABLE_EXISTS uses %s positional, not %(key)s — tested separately
     ]
 
@@ -427,6 +431,53 @@ class TestSectionIPure(unittest.TestCase):
             "excel",
         )
         self.assertEqual(result, "both")
+
+
+# ---------------------------------------------------------------------------
+# 7. Section I7 pure functions
+# ---------------------------------------------------------------------------
+
+class TestSectionI7Pure(unittest.TestCase):
+
+    def test_privacy_substrings_found(self):
+        result = privacy_substrings_in_text(
+            "politica de privacidad de datos",
+            frozenset({"privacidad", "habeas data"}),
+        )
+        self.assertIn("privacidad", result)
+        self.assertNotIn("habeas data", result)
+
+    def test_privacy_substrings_none(self):
+        result = privacy_substrings_in_text(
+            "analista de sistemas senior",
+            frozenset({"privacidad", "habeas data", "privacy"}),
+        )
+        self.assertEqual(result, frozenset())
+
+    def test_privacy_substrings_multiple(self):
+        result = privacy_substrings_in_text(
+            "habeas data y privacidad",
+            frozenset({"privacidad", "habeas data"}),
+        )
+        self.assertEqual(result, frozenset({"privacidad", "habeas data"}))
+
+    def test_privacy_substrings_empty_text(self):
+        self.assertEqual(
+            privacy_substrings_in_text("", frozenset({"privacidad"})),
+            frozenset(),
+        )
+
+    def test_classify_job_skills(self):
+        self.assertEqual(classify_skill_origin(True, False), "job_skills")
+
+    def test_classify_text_extract(self):
+        self.assertEqual(classify_skill_origin(False, True), "text_extract")
+
+    def test_classify_both(self):
+        self.assertEqual(classify_skill_origin(True, True), "both")
+
+    def test_classify_unknown(self):
+        self.assertEqual(classify_skill_origin(False, False), "unknown")
 
 
 if __name__ == "__main__":
