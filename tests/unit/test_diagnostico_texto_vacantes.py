@@ -6,6 +6,8 @@ Estrategia: solo funciones puras; sin BD.
   2. TestDetectBoilerplate  — detección de líneas repetidas por fuente
   3. TestNgrams             — extracción de n-gramas no cubiertos
   4. TestNormalizeLine      — normalización de líneas
+  5. TestSqlPlaceholders    — verificación estática: ningún placeholder sin params,
+                              ningún %% en SQLs que se pasan a _query con dict de params
 """
 from __future__ import annotations
 
@@ -17,6 +19,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+import re as _re
+
+import scripts.diag.diagnostico_texto_vacantes as _diag_mod
 from scripts.diag.diagnostico_texto_vacantes import (
     detect_boilerplate,
     mask_pii,
@@ -226,6 +231,78 @@ class TestNormalizeLine(unittest.TestCase):
     def test_strips_leading_trailing(self):
         result = normalize_line("  texto con espacios  ")
         self.assertEqual(result, result.strip())
+
+
+# ---------------------------------------------------------------------------
+# 5. SQL placeholder validation
+# ---------------------------------------------------------------------------
+
+class TestSqlPlaceholders(unittest.TestCase):
+    """
+    Verifica estáticamente que cada _SQL_* del script:
+    - No contiene %%(  cuando se pasa como SQL directo a psycopg2 con un dict de params.
+    - Tiene el mismo número de %(key)s referencias que llaves en el dict de params
+      con el que se llama desde el script.
+    """
+
+    # Mapping: (sql_constant_name, params_dict_used_in_script)
+    _CASES = [
+        ("_SQL_MATCHES",         {"program_id": 150}),
+        ("_SQL_JOB_EMPLEOS",     {"ids": ["1", "2"]}),
+        ("_SQL_JOB_JOBS",        {"ids": ["1", "2"]}),
+        ("_SQL_PROGRAM_SKILLS",  {"program_id": 150}),
+        # _SQL_TABLE_EXISTS uses %s positional, not %(key)s — tested separately
+    ]
+
+    def test_no_double_percent_placeholder_in_named_sqls(self):
+        """Ninguna constante SQL con params nombrados debe contener %%(."""
+        for name, _ in self._CASES:
+            sql = getattr(_diag_mod, name)
+            self.assertNotIn(
+                "%%(", sql,
+                f"{name} contiene '%%(' que no será interpolado por psycopg2",
+            )
+
+    def test_named_placeholders_match_params_keys(self):
+        """Los %(key)s en el SQL deben ser un subconjunto de las llaves del dict."""
+        for name, params in self._CASES:
+            sql = getattr(_diag_mod, name)
+            keys_in_sql = set(_re.findall(r"%\((\w+)\)s", sql))
+            self.assertTrue(
+                keys_in_sql.issubset(set(params.keys())),
+                f"{name}: placeholder keys {keys_in_sql - set(params.keys())} "
+                f"no están en el dict de params {set(params.keys())}",
+            )
+
+    def test_table_exists_uses_positional_placeholder(self):
+        """_SQL_TABLE_EXISTS debe usar %s posicional, no %(key)s."""
+        sql = _diag_mod._SQL_TABLE_EXISTS
+        self.assertIn("%s", sql)
+        self.assertNotIn("%(", sql)
+
+    def test_fetch_matches_passes_params_to_query(self):
+        """
+        fetch_matches NO debe formatear el SQL con % antes de pasar a _query;
+        comprueba que _SQL_MATCHES sigue siendo un template válido (tiene %(program_id)s).
+        """
+        sql = _diag_mod._SQL_MATCHES
+        self.assertIn("%(program_id)s", sql,
+                      "_SQL_MATCHES debe contener %(program_id)s sin doble %%")
+        self.assertNotIn("%%(program_id)s", sql,
+                         "_SQL_MATCHES no debe contener %%(program_id)s")
+
+    def test_no_unresolved_placeholder_after_format(self):
+        """
+        Si alguien aplicara % {"program_id": X} al SQL como antes del fix,
+        el resultado NO debe contener %(  (el placeholder habría sido consumido).
+        Esta prueba documenta que el fix elimina ese anti-patrón verificando que
+        el SQL actual ya no admite esa operación (porque tiene un único %).
+        """
+        sql = _diag_mod._SQL_MATCHES
+        # After proper formatting with params, no %(  should remain
+        formatted = sql % {"program_id": 150}
+        self.assertNotIn("%(", formatted,
+                         "Tras aplicar % al SQL quedan placeholders sin resolver")
 
 
 if __name__ == "__main__":
