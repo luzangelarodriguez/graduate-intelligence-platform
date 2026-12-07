@@ -109,7 +109,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload backup JSON
-        if: ${{ github.event.inputs.dry_run == 'false' }}
+        if: ${{ always() && github.event.inputs.dry_run == 'false' }}
         uses: actions/upload-artifact@v4
         with:
           name: limpiar-skill-backup-${{ github.run_id }}

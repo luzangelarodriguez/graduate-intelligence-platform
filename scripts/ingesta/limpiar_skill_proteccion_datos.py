@@ -101,6 +101,10 @@ FROM empleo_skills
 WHERE canonical_skill = 'proteccion de datos'
 """
 
+_SQL_EMPLEO_SKILLS_EXISTS = (
+    "SELECT to_regclass('public.empleo_skills') IS NOT NULL AS exists"
+)
+
 # ---------------------------------------------------------------------------
 # Pure functions (testable)
 # ---------------------------------------------------------------------------
@@ -151,6 +155,25 @@ def breakdown_by_program(
         for prog_id in programs:
             counts[prog_id] = counts.get(prog_id, 0) + 1
     return counts
+
+
+def _check_empleo_skills(cur: Any) -> str:
+    """Check empleo_skills existence safely via to_regclass; returns a one-line status string."""
+    cur.execute(_SQL_EMPLEO_SKILLS_EXISTS)
+    row = cur.fetchone()
+    if row and row["exists"]:
+        cur.execute(_SQL_EMPLEO_SKILLS_COUNT)
+        count_row = cur.fetchone()
+        n = int(count_row["n"]) if count_row else 0
+        return f"empleo_skills check: table exists; {n} rows with canonical_skill='{TARGET_SKILL}' — NOT touched"
+    return "empleo_skills check: table does not exist — NOT touched"
+
+
+def _count_remaining(cur: Any, ids: list) -> int:
+    """Count how many of the given ids still exist in job_skills (use after DELETE)."""
+    cur.execute(_SQL_VERIFY, {"ids": ids})
+    rows = cur.fetchall()
+    return int(rows[0]["n"]) if rows else 0
 
 # ---------------------------------------------------------------------------
 # DB connection
@@ -223,9 +246,11 @@ def run(*, dry_run: bool, backup_out: Path, guard_max_rows: int) -> None:
                 k = kep_sources.get(src, 0)
                 print(f"  {src}: {d} delete, {k} keep")
 
-            # 5. Program breakdown
+            # 5. Program breakdown (optional — isolated with SAVEPOINT)
             try:
+                cur.execute("SAVEPOINT prog_breakdown")
                 prog_rows = _query(cur, _SQL_PROGRAM_BREAKDOWN, {"job_ids": job_ids})
+                cur.execute("RELEASE SAVEPOINT prog_breakdown")
                 job_programs: dict[str, list[int]] = {}
                 for pr in prog_rows:
                     jid = str(pr["empleo_id"])
@@ -242,6 +267,7 @@ def run(*, dry_run: bool, backup_out: Path, guard_max_rows: int) -> None:
                 if not all_progs:
                     print("  (no matching rows in ml_program_job_matches)")
             except Exception as exc:
+                cur.execute("ROLLBACK TO SAVEPOINT prog_breakdown")
                 print(f"  (program breakdown not available: {exc})")
 
             # 6. Top 10 kept rows
@@ -253,13 +279,8 @@ def run(*, dry_run: bool, backup_out: Path, guard_max_rows: int) -> None:
                     snippet = job_texts.get(jid, "")[:120].replace("\n", " ")
                     print(f"  job_id={jid}  source={src}  snippet={snippet!r}")
 
-            # 7. empleo_skills check
-            try:
-                es_rows = _query(cur, _SQL_EMPLEO_SKILLS_COUNT)
-                es_count = int(es_rows[0]["n"]) if es_rows else 0
-                print(f"empleo_skills check: {es_count} rows with canonical_skill='{TARGET_SKILL}' — NOT touched")
-            except Exception:
-                print("empleo_skills check: table not found or not accessible — NOT touched")
+            # 7. empleo_skills check (safe: uses to_regclass, never aborts the transaction)
+            print(_check_empleo_skills(cur))
 
             # 8. GUARD_MAX_ROWS
             n_delete = len(to_delete)
@@ -285,6 +306,10 @@ def run(*, dry_run: bool, backup_out: Path, guard_max_rows: int) -> None:
                 conn.commit()
                 return
 
+            # Sanity check: confirm transaction is healthy before DELETE
+            cur.execute("SELECT 1 AS ok")
+            cur.fetchone()
+
             # 9. Backup JSON
             ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
             backup_path = backup_out / f"limpiar_skill_proteccion_datos_{ts}.json"
@@ -302,8 +327,7 @@ def run(*, dry_run: bool, backup_out: Path, guard_max_rows: int) -> None:
             print(f"DELETE executed: {deleted} rows")
 
             # 11. Verify in same transaction
-            verify_rows = _query(cur, _SQL_VERIFY, {"ids": delete_ids})
-            remaining = int(verify_rows[0]["n"]) if verify_rows else 0
+            remaining = _count_remaining(cur, delete_ids)
             if remaining != 0:
                 print(
                     f"ERROR: Verification failed — expected 0 remaining, found {remaining}. Rollback.",
