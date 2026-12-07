@@ -1,0 +1,232 @@
+"""
+Tests unitarios para scripts/diag/diagnostico_texto_vacantes.py.
+
+Estrategia: solo funciones puras; sin BD.
+  1. TestMaskPii            — enmascarado de emails, teléfonos, URLs, números largos
+  2. TestDetectBoilerplate  — detección de líneas repetidas por fuente
+  3. TestNgrams             — extracción de n-gramas no cubiertos
+  4. TestNormalizeLine      — normalización de líneas
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.diag.diagnostico_texto_vacantes import (
+    detect_boilerplate,
+    mask_pii,
+    normalize_line,
+    top_ngrams_uncovered,
+)
+
+
+# ---------------------------------------------------------------------------
+# 1. PII masking
+# ---------------------------------------------------------------------------
+
+class TestMaskPii(unittest.TestCase):
+
+    def test_masks_email(self):
+        result = mask_pii("Contacto: recursos@empresa.com para más info.")
+        self.assertNotIn("recursos@empresa.com", result)
+        self.assertIn("[EMAIL]", result)
+
+    def test_masks_email_subdomain(self):
+        result = mask_pii("escribir a juan.perez@rrhh.empresa.co")
+        self.assertNotIn("@rrhh.empresa.co", result)
+
+    def test_masks_url_with_params(self):
+        result = mask_pii("Ver oferta en https://empleo.com/jobs?id=123&ref=abc")
+        self.assertNotIn("?id=123", result)
+        self.assertIn("[URL]", result)
+
+    def test_preserves_url_without_params(self):
+        result = mask_pii("Visita https://empresa.com para aplicar.")
+        self.assertIn("https://empresa.com", result)
+
+    def test_masks_long_numbers(self):
+        # 10-digit number may match as phone or as long number — both are correct
+        result = mask_pii("Cédula: 1234567890 y NIT 900123456-1")
+        self.assertNotIn("1234567890", result)
+        self.assertTrue("[NUM]" in result or "[TEL]" in result)
+
+    def test_preserves_short_numbers(self):
+        result = mask_pii("Requerimos 2 años de experiencia y salario de $3500000.")
+        self.assertIn("2", result)
+
+    def test_no_mutation_on_clean_text(self):
+        clean = "Empresa líder busca profesional con experiencia en logística."
+        result = mask_pii(clean)
+        self.assertEqual(result, clean)
+
+    def test_masks_multiple_emails(self):
+        result = mask_pii("cc: a@b.com y c@d.org para aplicar")
+        self.assertEqual(result.count("[EMAIL]"), 2)
+
+
+# ---------------------------------------------------------------------------
+# 2. Boilerplate detection
+# ---------------------------------------------------------------------------
+
+class TestDetectBoilerplate(unittest.TestCase):
+
+    def _make_jobs(self, lines_per_job: list[list[str]]) -> list[list[str]]:
+        return lines_per_job
+
+    def test_line_in_all_jobs_is_boilerplate(self):
+        jobs = [
+            ["empresa líder busca talentos", "envíe hoja de vida al correo"],
+            ["empresa líder busca talentos", "se ofrece excelente remuneración"],
+            ["empresa líder busca talentos", "horario de trabajo flexible"],
+            ["empresa líder busca talentos", "prestaciones de ley completas"],
+        ]
+        result = detect_boilerplate(jobs, min_pct=0.25)
+        lines = [r[0] for r in result]
+        self.assertTrue(
+            any("empresa lider busca talentos" in ln or "empresa líder busca talentos" in ln for ln in lines),
+            f"Expected boilerplate line not found in {lines}",
+        )
+
+    def test_unique_line_not_boilerplate(self):
+        jobs = [
+            ["empresa xyz busca ingeniero de sistemas"],
+            ["empresa abc requiere contador público"],
+            ["empresa 123 necesita médico ocupacional"],
+            ["empresa qrs contrata diseñador gráfico"],
+        ]
+        result = detect_boilerplate(jobs, min_pct=0.5)
+        self.assertEqual(result, [])
+
+    def test_exactly_at_threshold(self):
+        # 2 out of 4 = 50%; threshold 50%
+        common = "contrato a término indefinido y prestaciones"
+        jobs = [
+            [common, "busca contador público"],
+            [common, "requiere abogado corporativo"],
+            ["empresa xyz contrata diseñador"],
+            ["se solicita médico especialista"],
+        ]
+        result = detect_boilerplate(jobs, min_pct=0.5)
+        lines = [r[0] for r in result]
+        self.assertTrue(any(common in ln for ln in lines))
+
+    def test_empty_input_returns_empty(self):
+        self.assertEqual(detect_boilerplate([]), [])
+
+    def test_short_lines_excluded(self):
+        # Lines shorter than 15 chars should not be reported
+        jobs = [["ok", "ok", "ok"], ["ok", "ok"], ["ok"]]
+        result = detect_boilerplate(jobs, min_pct=0.25)
+        self.assertEqual(result, [])
+
+    def test_sorted_by_count_desc(self):
+        common1 = "política de protección de datos personales vigente"
+        common2 = "ofrecemos estabilidad laboral y buen ambiente de trabajo"
+        jobs = [
+            [common1, common2],
+            [common1, common2],
+            [common1],
+            [common2],
+        ]
+        result = detect_boilerplate(jobs, min_pct=0.25)
+        counts = [r[1] for r in result]
+        self.assertEqual(counts, sorted(counts, reverse=True))
+
+
+# ---------------------------------------------------------------------------
+# 3. N-gram extraction
+# ---------------------------------------------------------------------------
+
+class TestNgrams(unittest.TestCase):
+
+    def _run(self, descs, covered_terms=None, prog=None):
+        covered = frozenset(covered_terms or [])
+        prog_skills = frozenset(prog or [])
+        return top_ngrams_uncovered(descs, covered, prog_skills, min_count=1)
+
+    def test_unigram_found(self):
+        descs = ["analisis financiero", "analisis contable", "analisis tributario"]
+        results = self._run(descs)
+        grams = [r[0] for r in results]
+        self.assertIn("analisis", grams)
+
+    def test_bigram_found(self):
+        descs = ["seguridad industrial", "seguridad industrial avanzada", "seguridad industrial certificada"]
+        results = self._run(descs)
+        grams = [r[0] for r in results]
+        self.assertIn("seguridad industrial", grams)
+
+    def test_covered_ngram_excluded(self):
+        descs = ["python avanzado", "python intermedio", "python basico"]
+        covered = frozenset(["python"])
+        results = self._run(descs, covered_terms=["python"])
+        grams = [r[0] for r in results]
+        self.assertNotIn("python", grams)
+
+    def test_in_programa_marked(self):
+        descs = ["nomina electronica", "nomina electronica avanzada", "manejo nomina electronica"]
+        prog = frozenset(["nomina electronica"])
+        results = self._run(descs, prog=["nomina electronica"])
+        marked = [(g, m) for g, _, m in results if g == "nomina electronica"]
+        self.assertTrue(marked and marked[0][1])
+
+    def test_not_in_programa_not_marked(self):
+        descs = ["outsourcing contable", "outsourcing contable avanzado", "servicios outsourcing"]
+        results = self._run(descs)
+        for gram, count, in_prog in results:
+            if gram == "outsourcing":
+                self.assertFalse(in_prog)
+
+    def test_stopwords_filtered(self):
+        # "de", "la", "en" are stopwords and should not appear as unigrams
+        descs = ["trabajo de campo en la empresa"] * 3
+        results = self._run(descs)
+        grams = [r[0] for r in results]
+        for sw in ("de", "la", "en"):
+            self.assertNotIn(sw, grams)
+
+    def test_min_count_respected(self):
+        # With min_count=2 (via top_ngrams_uncovered directly), only grams in 2+ docs should appear
+        from scripts.diag.diagnostico_texto_vacantes import top_ngrams_uncovered
+        descs = ["auditoria interna", "auditoria externa", "revision contable"]
+        results = top_ngrams_uncovered(descs, frozenset(), frozenset(), min_count=2)
+        grams = [r[0] for r in results]
+        self.assertIn("auditoria", grams)
+        self.assertNotIn("revision", grams)
+
+    def test_empty_descriptions(self):
+        results = self._run([])
+        self.assertEqual(results, [])
+
+
+# ---------------------------------------------------------------------------
+# 4. normalize_line
+# ---------------------------------------------------------------------------
+
+class TestNormalizeLine(unittest.TestCase):
+
+    def test_strips_accents(self):
+        result = normalize_line("Protección de datos personales")
+        self.assertIn("proteccion", result)
+        self.assertNotIn("ó", result)
+
+    def test_lowercases(self):
+        result = normalize_line("EMPRESA LÍDER EN COLOMBIA")
+        self.assertEqual(result, result.lower())
+
+    def test_collapses_whitespace(self):
+        result = normalize_line("hola   mundo   test")
+        self.assertNotIn("  ", result)
+
+    def test_strips_leading_trailing(self):
+        result = normalize_line("  texto con espacios  ")
+        self.assertEqual(result, result.strip())
+
+
+if __name__ == "__main__":
+    unittest.main()
