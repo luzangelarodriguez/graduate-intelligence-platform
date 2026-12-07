@@ -68,10 +68,10 @@ SELECT
     m.skills_empleo,
     m.run_id
 FROM ml_program_job_matches m
-WHERE m.especializacion_id = %%(program_id)s
+WHERE m.especializacion_id = %(program_id)s
   AND m.run_id = (
       SELECT MAX(run_id) FROM ml_program_job_matches
-      WHERE especializacion_id = %%(program_id)s
+      WHERE especializacion_id = %(program_id)s
   )
 ORDER BY m.score_match DESC NULLS LAST
 """
@@ -264,7 +264,7 @@ def _table_exists(conn: Any, name: str) -> bool:
 
 def fetch_matches(conn: Any, program_id: int) -> tuple[int, list[dict]]:
     """Retorna (run_id, lista de matches) del último run del programa."""
-    rows = _query(conn, _SQL_MATCHES % {"program_id": program_id})
+    rows = _query(conn, _SQL_MATCHES, {"program_id": program_id})
     if not rows:
         return 0, []
     run_id = rows[0].get("run_id", 0)
