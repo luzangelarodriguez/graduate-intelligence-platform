@@ -49,7 +49,7 @@ from scrapers.normalization.normalize_skills import extract_skills
 # ---------------------------------------------------------------------------
 
 TARGET_SKILL = "proteccion de datos"
-GUARD_MAX_ROWS_DEFAULT = 200  # generous headroom; ~54 expected from I7 diagnosis
+GUARD_MAX_ROWS_DEFAULT = 260  # 234 esperadas según simulacro 2026-12-07
 
 # ---------------------------------------------------------------------------
 # SQL constants
