@@ -22,7 +22,7 @@ on:
         type: string
 
 concurrency:
-  group: diagnostico-vacantes-manual
+  group: diagnostico-vacantes-${{ github.event.inputs.program_id }}
   cancel-in-progress: false
 
 jobs:
@@ -35,8 +35,10 @@ jobs:
     steps:
       - name: Validar program_id
         shell: bash
+        env:
+          DIAG_PROGRAM_ID: ${{ github.event.inputs.program_id }}
         run: |
-          if ! [[ "${{ github.event.inputs.program_id }}" =~ ^[1-9][0-9]*$ ]]; then
+          if ! [[ "$DIAG_PROGRAM_ID" =~ ^[1-9][0-9]*$ ]]; then
             echo "ERROR: program_id debe ser un entero positivo." >&2
             exit 1
           fi

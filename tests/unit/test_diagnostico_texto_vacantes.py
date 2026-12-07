@@ -152,7 +152,8 @@ class TestNgrams(unittest.TestCase):
     def _run(self, descs, covered_terms=None, prog=None):
         covered = frozenset(covered_terms or [])
         prog_skills = frozenset(prog or [])
-        return top_ngrams_uncovered(descs, covered, prog_skills, min_count=1)
+        results, _ = top_ngrams_uncovered(descs, covered, prog_skills, min_count=1)
+        return results
 
     def test_unigram_found(self):
         descs = ["analisis financiero", "analisis contable", "analisis tributario"]
@@ -199,7 +200,7 @@ class TestNgrams(unittest.TestCase):
         # With min_count=2 (via top_ngrams_uncovered directly), only grams in 2+ docs should appear
         from scripts.diag.diagnostico_texto_vacantes import top_ngrams_uncovered
         descs = ["auditoria interna", "auditoria externa", "revision contable"]
-        results = top_ngrams_uncovered(descs, frozenset(), frozenset(), min_count=2)
+        results, _ = top_ngrams_uncovered(descs, frozenset(), frozenset(), min_count=2)
         grams = [r[0] for r in results]
         self.assertIn("auditoria", grams)
         self.assertNotIn("revision", grams)
@@ -207,6 +208,32 @@ class TestNgrams(unittest.TestCase):
     def test_empty_descriptions(self):
         results = self._run([])
         self.assertEqual(results, [])
+
+    def test_max_doc_freq_excludes_boilerplate(self):
+        """N-gramas en >40% de docs deben ser excluidos con max_doc_freq=0.40."""
+        # 5 docs, "aplicaste" aparece en 4 (80%) y "analisis" en 2 (40%)
+        descs = [
+            "aplicaste a esta oferta analisis financiero",
+            "aplicaste a esta oferta",
+            "aplicaste a esta oferta analisis tributario",
+            "aplicaste a esta oferta",
+            "contabilidad avanzada",
+        ]
+        results, n_excl = top_ngrams_uncovered(
+            descs, frozenset(), frozenset(), min_count=1, max_doc_freq=0.40
+        )
+        grams = [r[0] for r in results]
+        self.assertNotIn("aplicaste", grams, "aplicaste en 80% de docs debio ser excluido")
+        self.assertGreater(n_excl, 0, "Se esperaba al menos un n-grama excluido")
+
+    def test_max_doc_freq_returns_exclusion_count(self):
+        """top_ngrams_uncovered debe retornar (list, int)."""
+        descs = ["texto uno", "texto dos", "texto tres"]
+        result = top_ngrams_uncovered(descs, frozenset(), frozenset(), min_count=1)
+        self.assertIsInstance(result, tuple)
+        self.assertEqual(len(result), 2)
+        self.assertIsInstance(result[0], list)
+        self.assertIsInstance(result[1], int)
 
 
 # ---------------------------------------------------------------------------
@@ -303,6 +330,39 @@ class TestSqlPlaceholders(unittest.TestCase):
         formatted = sql % {"program_id": 150}
         self.assertNotIn("%(", formatted,
                          "Tras aplicar % al SQL quedan placeholders sin resolver")
+
+
+# ---------------------------------------------------------------------------
+# 6. No %% outside _SQL_* constants
+# ---------------------------------------------------------------------------
+
+class TestNoBadPercent(unittest.TestCase):
+    """
+    Falla si queda %% en f-strings, prints o cualquier otro contexto
+    fuera de las constantes _SQL_* del script.
+    """
+
+    def test_no_double_percent_outside_sql_constants(self):
+        script_path = PROJECT_ROOT / "scripts" / "diag" / "diagnostico_texto_vacantes.py"
+        source = script_path.read_text(encoding="utf-8")
+
+        # Remove SQL constant triple-quoted string bodies
+        source_no_sql = _re.sub(
+            r'_SQL_\w+\s*=\s*"""[\s\S]*?"""',
+            "",
+            source,
+        )
+
+        violations = [
+            f"linea ~{lineno}: {line.strip()}"
+            for lineno, line in enumerate(source_no_sql.splitlines(), 1)
+            if "%%" in line
+        ]
+        self.assertEqual(
+            violations,
+            [],
+            "Se encontro %% fuera de constantes _SQL_*:\n" + "\n".join(violations),
+        )
 
 
 if __name__ == "__main__":
