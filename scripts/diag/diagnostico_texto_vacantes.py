@@ -7,13 +7,18 @@ Secciones:
   B. Tabla por vacante (score desc): job_id, fuente, título, n_skills, n_comunes,
      n_dominio, score, label
   C. N-gramas (1-3 palabras) del título+descripción no cubiertos por SKILLS_LOOKUP/
-     ALIASES; top 80 (mín. 3 vacantes); marcados con * si están en microcurrículo
-  D. Boilerplate por fuente (oraciones en >=25%% de vacantes); análisis "protección
+     ALIASES; top 80 (mín. 3 vacantes); marcados con * si están en microcurrículo;
+     excluye n-gramas con doc-freq >40% (boilerplate plataforma)
+  D. Boilerplate por fuente (oraciones en >=25% de vacantes); análisis "protección
      de datos": disparadores, cuántas vacantes, cuántas solo vía boilerplate,
      10 ejemplos con 200 chars contexto
   E. Muestras crudas: 5 descripciones por fuente, 1800 chars, PII enmascarado
   F. Verificación de límites: vacantes >3000 chars; skills de dominio solo
      después del char 3000
+  G. Descomposición del score: top 15 y últimos 5 (F1, coverage, density,
+     F1 máximo teórico con 169 skills); score semántico no almacenado en BD
+  H. Efecto del boilerplate en memoria: skills perdidas, vacantes afectadas,
+     F1 recalculado con texto limpio, 3 ejemplos antes/después por fuente
 
 Uso:
     python scripts/diag/diagnostico_texto_vacantes.py --program-id 150
@@ -44,6 +49,9 @@ except ImportError:
     pass
 
 from ml.academic_relevance_engine import (  # noqa: E402
+    SCORE_HIGH,
+    SCORE_LOW,
+    SCORE_MEDIUM,
     SKILL_ALIASES,
     SKILLS_LOOKUP,
     _GENERIC_SKILLS,
@@ -64,7 +72,12 @@ SELECT
     m.company,
     m.score_match,
     m.relevance_label,
+    m.role_alignment,
+    m.skill_overlap_score,
+    m.job_skill_density,
     m.skills_en_comun,
+    m.skills_faltantes,
+    m.skills_programa,
     m.skills_empleo,
     m.run_id
 FROM ml_program_job_matches m
@@ -204,11 +217,14 @@ def top_ngrams_uncovered(
     program_skills_norm: frozenset[str],
     min_count: int = 3,
     top_n: int = 80,
-) -> list[tuple[str, int, bool]]:
+    max_doc_freq: float = 1.0,
+) -> tuple[list[tuple[str, int, bool]], int]:
     """
     N-gramas (1-3 palabras) de las descripciones no cubiertos por SKILLS_LOOKUP.
-    Returns [(ngram, n_jobs, in_programa)] ordenado por n_jobs desc.
+    Returns ([(ngram, n_jobs, in_programa)], n_excluidos) ordenado por n_jobs desc.
+    n_excluidos: grams con doc_freq > max_doc_freq excluidos como boilerplate plataforma.
     """
+    n_total = len(descriptions)
     ngram_jobs: Counter[str] = Counter()
     for desc in descriptions:
         seen: set[str] = set()
@@ -219,12 +235,16 @@ def top_ngrams_uncovered(
                 if gram not in covered_ngrams and gram not in seen:
                     seen.add(gram)
                     ngram_jobs[gram] += 1
-    result = [
-        (gram, count, gram in program_skills_norm)
-        for gram, count in ngram_jobs.most_common(top_n * 4)
-        if count >= min_count
-    ]
-    return result[:top_n]
+    n_excluded = 0
+    result = []
+    for gram, count in ngram_jobs.most_common(top_n * 4):
+        if count < min_count:
+            break
+        if max_doc_freq < 1.0 and n_total > 0 and count / n_total > max_doc_freq:
+            n_excluded += 1
+            continue
+        result.append((gram, count, gram in program_skills_norm))
+    return result[:top_n], n_excluded
 
 
 def _build_covered_ngrams(
@@ -322,17 +342,26 @@ def _section_a(matches: list[dict], job_details: dict[str, dict]) -> None:
 
     label_dist = Counter(m.get("relevance_label") or "none" for m in matches)
     for label, cnt in sorted(label_dist.items(), key=lambda x: -x[1]):
-        print(f"  {label:20s}: {cnt:4d}  ({100*cnt/n:.0f}%%)")
+        print(f"  {label:20s}: {cnt:4d}  ({100*cnt/n:.0f}%)")
 
-    # Score histogram (bandas de 10)
-    print("  Histograma scores:")
+    # Score histogram (bandas de 5 puntos, con marcas de umbral)
+    print(f"  Histograma scores (umbrales: LOW={SCORE_LOW:.0f} MEDIUM={SCORE_MEDIUM:.0f} HIGH={SCORE_HIGH:.0f}):")
     bands: Counter[str] = Counter()
     for m in matches:
-        sc = m.get("score_match") or 0.0
-        band = f"{int(sc*10)*10:3d}-{int(sc*10)*10+10:3d}%%"
+        sc = float(m.get("score_match") or 0.0)
+        band_start = int(sc / 5) * 5
+        band = f"{band_start:3d}-{band_start + 5:3d}"
         bands[band] += 1
     for band in sorted(bands):
-        print(f"    {band}: {'█' * bands[band]} {bands[band]}")
+        band_low = int(band.split("-")[0])
+        mark = ""
+        if band_low <= SCORE_LOW < band_low + 5:
+            mark = " <- LOW"
+        elif band_low <= SCORE_MEDIUM < band_low + 5:
+            mark = " <- MEDIUM"
+        elif band_low <= SCORE_HIGH < band_low + 5:
+            mark = " <- HIGH"
+        print(f"    {band}: {'█' * bands[band]} {bands[band]}{mark}")
 
     # Densidad de skills
     n0 = n1 = n2 = n3p = 0
@@ -415,7 +444,9 @@ def _section_c(
         full = det.get("full_desc") or ""
         descs.append(title + " " + full)
 
-    results = top_ngrams_uncovered(descs, covered, prog_norm)
+    results, n_excluded = top_ngrams_uncovered(descs, covered, prog_norm, max_doc_freq=0.40)
+    if n_excluded:
+        print(f"  N-gramas excluidos por doc-freq >40% (boilerplate plataforma): {n_excluded}")
     print(f"  {'n-grama':40} {'jobs':>5}  {'*microcurrículo'}")
     for gram, count, in_prog in results:
         marker = " *" if in_prog else ""
@@ -450,9 +481,9 @@ def _section_d(
         ]
         boilerplate = detect_boilerplate(jobs_lines, min_pct=0.25)
         if boilerplate:
-            print(f"  Oraciones boilerplate (≥25%% de vacantes de esta fuente):")
+            print(f"  Oraciones boilerplate (>=25% de vacantes de esta fuente):")
             for line, count, pct in boilerplate[:20]:
-                print(f"    {pct:4.0%%} ({count:3d}/{len(jobs):3d})  {line[:80]}")
+                print(f"    {pct:.0%} ({count:3d}/{len(jobs):3d})  {line[:80]}")
         else:
             print("  (ninguna línea boilerplate detectada)")
 
@@ -597,6 +628,228 @@ def _section_f(matches: list[dict], job_details: dict[str, dict]) -> None:
         print(f"      skills extra: {', '.join(skills[:8])}")
 
 
+def _section_g(
+    matches: list[dict],
+    job_details: dict[str, dict],
+    program_skills: set[str],
+) -> None:
+    import json as _json
+    print("\n[G] DESCOMPOSICIÓN DEL SCORE (top 15 y últimos 5)")
+    print("-" * 60)
+    n_prog = len(program_skills)
+    print(f"  Skills en microcurrículo : {n_prog}")
+    print("  Nota: score semántico no almacenado en BD; composite = score_match.")
+    print("  Pesos referencia: 0.55*semantico + 0.45*pertinencia")
+    print(f"  Umbrales: HIGH={SCORE_HIGH:.0f}  MEDIUM={SCORE_MEDIUM:.0f}  LOW={SCORE_LOW:.0f}")
+
+    rows = []
+    for m in matches:
+        jid = str(m.get("empleo_id") or "")
+        det = job_details.get(jid, {})
+        title = (det.get("title") or m.get("job_title") or "")[:40]
+
+        sc2 = m.get("skills_en_comun") or []
+        if isinstance(sc2, str):
+            sc2 = _json.loads(sc2)
+        se = m.get("skills_empleo") or []
+        if isinstance(se, str):
+            se = _json.loads(se)
+        sp = m.get("skills_programa") or []
+        if isinstance(sp, str):
+            sp = _json.loads(sp)
+
+        n_common = len(sc2) if sc2 else 0
+        n_job = len(se) if se else 0
+        n_prog_local = len(sp) if sp else n_prog
+
+        f1 = 2 * n_common / (n_prog_local + n_job) if (n_prog_local + n_job) > 0 else 0.0
+        coverage = n_common / n_prog_local if n_prog_local > 0 else 0.0
+        f1_max_169 = 2 * min(169, n_job) / (169 + n_job) if (169 + n_job) > 0 else 0.0
+        score = float(m.get("score_match") or 0.0)
+        density = float(m.get("job_skill_density") or 0.0)
+
+        rows.append({
+            "jid": jid, "title": title,
+            "score": score, "f1": f1, "coverage": coverage,
+            "f1_max_169": f1_max_169, "density": density,
+            "n_common": n_common, "n_job": n_job, "n_prog": n_prog_local,
+        })
+
+    rows_sorted = sorted(rows, key=lambda r: -r["score"])
+    top_rows = rows_sorted[:15]
+    bot_rows = rows_sorted[-5:] if len(rows_sorted) > 15 else []
+
+    hdr = (
+        f"  {'jid':>10} {'titulo':40} "
+        f"{'score':6} {'F1':6} {'cov':5} {'F1max169':8} "
+        f"{'n_pr':5} {'n_job':5} {'n_co':5} {'dens':5}"
+    )
+    print(hdr)
+    print("  " + "-" * 92)
+
+    for label, section_rows in [("TOP 15", top_rows), ("ULTIMOS 5", bot_rows)]:
+        if not section_rows:
+            continue
+        print(f"\n  === {label} ===")
+        for r in section_rows:
+            tag = (
+                " [H]" if r["score"] >= SCORE_HIGH else
+                " [M]" if r["score"] >= SCORE_MEDIUM else
+                " [L]" if r["score"] >= SCORE_LOW else "    "
+            )
+            print(
+                f"  {r['jid']:>10} {r['title']:40.40} "
+                f"{r['score']:6.1f} {r['f1']:6.3f} {r['coverage']:5.3f} {r['f1_max_169']:8.3f} "
+                f"{r['n_prog']:5d} {r['n_job']:5d} {r['n_common']:5d} {r['density']:5.1f}{tag}"
+            )
+
+
+def _section_h(
+    matches: list[dict],
+    job_details: dict[str, dict],
+    program_skills: set[str],
+) -> None:
+    import json as _json
+    print("\n[H] EFECTO DEL BOILERPLATE (solo en memoria)")
+    print("-" * 60)
+    print("  Nota: score semantico NO recalculado; F1 recalculado con texto limpio.")
+
+    n_prog = len(program_skills)
+
+    # Build boilerplate sets per source (reuse detect_boilerplate logic)
+    source_jobs_map: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+    for m in matches:
+        jid = str(m.get("empleo_id") or "")
+        det = job_details.get(jid, {})
+        source = det.get("source") or "desconocida"
+        title = det.get("title") or m.get("job_title") or ""
+        full = det.get("full_desc") or ""
+        source_jobs_map[source].append((jid, title, full))
+
+    boilerplate_per_source: dict[str, set[str]] = {}
+    for source, s_jobs in source_jobs_map.items():
+        jobs_lines = [
+            [normalize_line(ln) for ln in re.split(r"[.!?\n]", full) if ln.strip()]
+            for _, _, full in s_jobs
+        ]
+        bl = detect_boilerplate(jobs_lines, min_pct=0.25)
+        boilerplate_per_source[source] = {line for line, _, _ in bl}
+
+    skills_boilerplate_only: Counter[str] = Counter()
+    n_lose_common = 0
+    n_lose_privacy = 0
+    n_gain_medium = 0
+    n_gain_high = 0
+    total_chars_orig = 0
+    total_chars_clean = 0
+    total_chars_bp = 0
+    examples_per_source: dict[str, list[tuple]] = defaultdict(list)
+    privacy_kws = ("datos", "privacidad", "habeas", "proteccion")
+
+    for m in matches:
+        jid = str(m.get("empleo_id") or "")
+        det = job_details.get(jid, {})
+        source = det.get("source") or "desconocida"
+        full = det.get("full_desc") or ""
+        title = det.get("title") or m.get("job_title") or ""
+        truncated = full[:3000]
+        bl_set = boilerplate_per_source.get(source, set())
+
+        # Strip boilerplate sentences (preserve delimiters)
+        parts = re.split(r"([.!?\n])", truncated)
+        clean_parts: list[str] = []
+        bp_chars = 0
+        i = 0
+        while i < len(parts):
+            text_part = parts[i]
+            delim = parts[i + 1] if i + 1 < len(parts) else ""
+            full_sent = text_part + delim
+            norm = normalize_line(text_part)
+            if norm in bl_set and norm.strip():
+                bp_chars += len(full_sent)
+            else:
+                clean_parts.append(full_sent)
+            i += 2
+        clean_text = "".join(clean_parts)
+
+        total_chars_orig += len(truncated)
+        total_chars_clean += len(clean_text)
+        total_chars_bp += bp_chars
+
+        # Re-extract skills
+        sk_orig = set(extract_skills_by_lookup(truncated))
+        sk_clean = set(extract_skills_by_lookup(clean_text))
+        for sk in sk_orig - sk_clean:
+            skills_boilerplate_only[sk] += 1
+
+        # Skills en comun originally
+        sc2 = m.get("skills_en_comun") or []
+        if isinstance(sc2, str):
+            sc2 = _json.loads(sc2)
+        sc2_norm = {_strip_accents(sk.lower()) for sk in (sc2 or [])}
+        sk_clean_norm = {_strip_accents(sk.lower()) for sk in sk_clean}
+        if sc2_norm - sk_clean_norm:
+            n_lose_common += 1
+
+        # Privacy skill check
+        had_privacy = any(
+            any(kw in _strip_accents(sk.lower()) for kw in privacy_kws)
+            for sk in sk_orig
+        )
+        has_privacy_clean = any(
+            any(kw in _strip_accents(sk.lower()) for kw in privacy_kws)
+            for sk in sk_clean
+        )
+        if had_privacy and not has_privacy_clean:
+            n_lose_privacy += 1
+
+        # F1 comparison (pertinencia; semantico no recalculado)
+        n_orig_job = len(sk_orig)
+        n_clean_job = len(sk_clean)
+        n_orig_common = len(sc2_norm & program_skills)
+        n_clean_common = len(sk_clean_norm & program_skills)
+        f1_orig = 2 * n_orig_common / (n_prog + n_orig_job) if (n_prog + n_orig_job) > 0 else 0.0
+        f1_clean = 2 * n_clean_common / (n_prog + n_clean_job) if (n_prog + n_clean_job) > 0 else 0.0
+        if f1_clean > f1_orig:
+            score = float(m.get("score_match") or 0.0)
+            if score < SCORE_MEDIUM:
+                n_gain_medium += 1
+            elif score < SCORE_HIGH:
+                n_gain_high += 1
+
+        if len(examples_per_source[source]) < 3 and bp_chars > 0:
+            orig_m = mask_pii(truncated[:600])
+            clean_m = mask_pii(clean_text[:600])
+            examples_per_source[source].append((title[:50], orig_m, clean_m, bp_chars))
+
+    # Stats
+    pct_bp = 100 * total_chars_bp / max(total_chars_orig, 1)
+    print(f"  Chars originales (<=3000/vacante): {total_chars_orig:,}")
+    print(f"  Chars tras eliminar boilerplate  : {total_chars_clean:,}")
+    print(f"  Chars de boilerplate eliminados  : {total_chars_bp:,}  ({pct_bp:.1f}%)")
+    print(f"  Vacantes que pierden skill comun : {n_lose_common}")
+    print(f"  Vacantes que pierden skill privacidad: {n_lose_privacy}")
+    print(f"  Vacantes que mejorarian a MEDIUM (F1): {n_gain_medium}")
+    print(f"  Vacantes que mejorarian a HIGH (F1)  : {n_gain_high}")
+
+    # Top 30 skills from boilerplate only
+    print(f"\n  Top 30 skills existentes solo por boilerplate:")
+    print(f"  {'skill':50} {'vacantes':8}  *prog")
+    for sk, cnt in skills_boilerplate_only.most_common(30):
+        sk_norm = _strip_accents(sk.lower())
+        marker = " *" if sk_norm in program_skills else ""
+        print(f"  {sk:50.50} {cnt:8d}{marker}")
+
+    # Examples per source
+    print("\n  --- Ejemplos antes/despues por fuente (600 chars, PII enmascarado) ---")
+    for source, exs in sorted(examples_per_source.items()):
+        print(f"\n  Fuente: {source}")
+        for title, orig, clean, bp in exs[:3]:
+            print(f"  [{title}]  ({bp} chars boilerplate en primeros 3000)")
+            print(f"  ANTES :\n    {orig[:600]}")
+            print(f"  DESPUES:\n    {clean[:600]}")
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -642,6 +895,8 @@ def main() -> None:
         _section_d(matches, job_details)
         _section_e(matches, job_details)
         _section_f(matches, job_details)
+        _section_g(matches, job_details, program_skills)
+        _section_h(matches, job_details, program_skills)
 
     finally:
         conn.rollback()
