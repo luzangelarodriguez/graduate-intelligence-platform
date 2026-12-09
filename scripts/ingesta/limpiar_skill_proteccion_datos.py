@@ -20,7 +20,7 @@ Guards:
   - Verificación de conteo en la misma transacción, antes del COMMIT.
   - Idempotente: re-ejecutar después de aplicar no borra nada más.
 
-NO toca empleo_skills (solo reporta su conteo en modo dry-run).
+No toca empleo_skills.
 """
 from __future__ import annotations
 
@@ -95,16 +95,6 @@ FROM job_skills
 WHERE id = ANY(%(ids)s)
 """
 
-_SQL_EMPLEO_SKILLS_COUNT = """
-SELECT COUNT(*) AS n
-FROM empleo_skills
-WHERE canonical_skill = 'proteccion de datos'
-"""
-
-_SQL_EMPLEO_SKILLS_EXISTS = (
-    "SELECT to_regclass('public.empleo_skills') IS NOT NULL AS exists"
-)
-
 # ---------------------------------------------------------------------------
 # Pure functions (testable)
 # ---------------------------------------------------------------------------
@@ -155,18 +145,6 @@ def breakdown_by_program(
         for prog_id in programs:
             counts[prog_id] = counts.get(prog_id, 0) + 1
     return counts
-
-
-def _check_empleo_skills(cur: Any) -> str:
-    """Check empleo_skills existence safely via to_regclass; returns a one-line status string."""
-    cur.execute(_SQL_EMPLEO_SKILLS_EXISTS)
-    row = cur.fetchone()
-    if row and row["exists"]:
-        cur.execute(_SQL_EMPLEO_SKILLS_COUNT)
-        count_row = cur.fetchone()
-        n = int(count_row["n"]) if count_row else 0
-        return f"empleo_skills check: table exists; {n} rows with canonical_skill='{TARGET_SKILL}' — NOT touched"
-    return "empleo_skills check: table does not exist — NOT touched"
 
 
 def _count_remaining(cur: Any, ids: list) -> int:
@@ -246,43 +224,7 @@ def run(*, dry_run: bool, backup_out: Path, guard_max_rows: int) -> None:
                 k = kep_sources.get(src, 0)
                 print(f"  {src}: {d} delete, {k} keep")
 
-            # 5. Program breakdown (optional — isolated with SAVEPOINT)
-            try:
-                cur.execute("SAVEPOINT prog_breakdown")
-                prog_rows = _query(cur, _SQL_PROGRAM_BREAKDOWN, {"job_ids": job_ids})
-                cur.execute("RELEASE SAVEPOINT prog_breakdown")
-                job_programs: dict[str, list[int]] = {}
-                for pr in prog_rows:
-                    jid = str(pr["empleo_id"])
-                    pid = int(pr["especializacion_id"])
-                    job_programs.setdefault(jid, []).append(pid)
-                del_progs = breakdown_by_program(to_delete, job_programs)
-                kep_progs = breakdown_by_program(to_keep, job_programs)
-                all_progs = sorted(set(list(del_progs) + list(kep_progs)))
-                print("Breakdown by program (ml_program_job_matches latest run):")
-                for prog_id in all_progs:
-                    d = del_progs.get(prog_id, 0)
-                    k = kep_progs.get(prog_id, 0)
-                    print(f"  prog {prog_id}: {d} delete, {k} keep")
-                if not all_progs:
-                    print("  (no matching rows in ml_program_job_matches)")
-            except Exception as exc:
-                cur.execute("ROLLBACK TO SAVEPOINT prog_breakdown")
-                print(f"  (program breakdown not available: {exc})")
-
-            # 6. Top 10 kept rows
-            if to_keep:
-                print(f"Top {min(10, len(to_keep))} kept rows (job_id, source, context snippet):")
-                for row in to_keep[:10]:
-                    jid = str(row["job_id"])
-                    src = job_sources.get(jid, "?")
-                    snippet = job_texts.get(jid, "")[:120].replace("\n", " ")
-                    print(f"  job_id={jid}  source={src}  snippet={snippet!r}")
-
-            # 7. empleo_skills check (safe: uses to_regclass, never aborts the transaction)
-            print(_check_empleo_skills(cur))
-
-            # 8. GUARD_MAX_ROWS
+            # 5. GUARD_MAX_ROWS
             n_delete = len(to_delete)
             if n_delete > guard_max_rows:
                 print(
@@ -294,6 +236,40 @@ def run(*, dry_run: bool, backup_out: Path, guard_max_rows: int) -> None:
                 print(f"GUARD_MAX_ROWS = {guard_max_rows} (would delete {n_delete} rows — OK)")
 
             if dry_run:
+                # 6. Program breakdown (optional — isolated with SAVEPOINT, dry-run only)
+                try:
+                    cur.execute("SAVEPOINT prog_breakdown")
+                    prog_rows = _query(cur, _SQL_PROGRAM_BREAKDOWN, {"job_ids": job_ids})
+                    cur.execute("RELEASE SAVEPOINT prog_breakdown")
+                    job_programs: dict[str, list[int]] = {}
+                    for pr in prog_rows:
+                        jid = str(pr["empleo_id"])
+                        pid = int(pr["especializacion_id"])
+                        job_programs.setdefault(jid, []).append(pid)
+                    del_progs = breakdown_by_program(to_delete, job_programs)
+                    kep_progs = breakdown_by_program(to_keep, job_programs)
+                    all_progs = sorted(set(list(del_progs) + list(kep_progs)))
+                    print("Breakdown by program (ml_program_job_matches latest run):")
+                    for prog_id in all_progs:
+                        d = del_progs.get(prog_id, 0)
+                        k = kep_progs.get(prog_id, 0)
+                        print(f"  prog {prog_id}: {d} delete, {k} keep")
+                    if not all_progs:
+                        print("  (no matching rows in ml_program_job_matches)")
+                except Exception as exc:
+                    cur.execute("ROLLBACK TO SAVEPOINT prog_breakdown")
+                    print(f"  (program breakdown not available: {exc})")
+
+                # 7. Top 10 kept rows
+                if to_keep:
+                    print(f"Top {min(10, len(to_keep))} kept rows (job_id, source, context snippet):")
+                    for row in to_keep[:10]:
+                        jid = str(row["job_id"])
+                        src = job_sources.get(jid, "?")
+                        snippet = job_texts.get(jid, "")[:120].replace("\n", " ")
+                        print(f"  job_id={jid}  source={src}  snippet={snippet!r}")
+
+                print("empleo_skills: no se toca (fuera de alcance)")
                 print("DRY-RUN activo — no se aplica ningún cambio.")
                 print("Run with --apply CARGAR to execute.")
                 return
