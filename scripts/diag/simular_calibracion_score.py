@@ -43,6 +43,8 @@ try:
 except ImportError:
     pass
 
+import getpass
+
 import psycopg2
 import psycopg2.extras
 
@@ -69,8 +71,13 @@ PROGRAM_SKILLS_WINDOW: int = 50  # prog.skills[:50] en el motor
 def _connect() -> psycopg2.extensions.connection:
     """Conexion de solo lectura via backend.database_config."""
     from backend.database_config import get_connection_parameters
-    cfg = get_connection_parameters(readonly=True)
-    return psycopg2.connect(
+    if not (os.environ.get("RAILWAY_DATABASE_URL") or os.environ.get("DATABASE_URL")):
+        db_url = getpass.getpass("DATABASE_URL postgresql://...> ")
+        if not db_url:
+            sys.exit("ERROR: DATABASE_URL vacío.")
+        os.environ["DATABASE_URL"] = db_url
+    cfg = get_connection_parameters()
+    conn = psycopg2.connect(
         host=str(cfg["host"]),
         port=int(cfg["port"]),
         dbname=str(cfg["database"]),
@@ -80,6 +87,8 @@ def _connect() -> psycopg2.extensions.connection:
         connect_timeout=int(cfg["connect_timeout"]),
         cursor_factory=psycopg2.extras.RealDictCursor,
     )
+    conn.set_session(readonly=True)
+    return conn
 
 
 # ---------------------------------------------------------------------------

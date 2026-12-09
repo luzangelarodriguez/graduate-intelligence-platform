@@ -1,13 +1,14 @@
 """
 Tests unitarios para scripts/diag/simular_calibracion_score.py
 
-Los tests validan las formulas de las variantes B-E, los umbrales de etiqueta
-y el gate de dominio, sin necesidad de conexion a base de datos.
+Los tests validan las formulas de las variantes B-E, los umbrales de etiqueta,
+el gate de dominio y el patron de conexion, sin necesidad de base de datos real.
 """
 from __future__ import annotations
 
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock, patch, call
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
@@ -24,6 +25,7 @@ from scripts.diag.simular_calibracion_score import (
     _DOMAIN_SKILL_GATE,
     _compute_variants,
     _label,
+    _connect,
 )
 
 
@@ -142,3 +144,49 @@ def test_domain_gate_forces_low():
             f"Variante {var}: score={score_v} con skills solo genericos "
             f"debe ser LOW, obtenido '{label_v}'"
         )
+
+
+# ---------------------------------------------------------------------------
+# test_connect_uses_get_connection_parameters_without_kwargs
+# ---------------------------------------------------------------------------
+
+def test_connect_uses_get_connection_parameters_without_kwargs():
+    """
+    _connect debe llamar get_connection_parameters() sin argumentos y
+    llamar conn.set_session(readonly=True).
+    No debe llamar psycopg2.connect con un DSN en crudo.
+    """
+    mock_cfg = {
+        "host": "localhost",
+        "port": 5432,
+        "database": "testdb",
+        "user": "user",
+        "password": "pass",
+        "sslmode": "require",
+        "connect_timeout": 10,
+    }
+    mock_conn = MagicMock()
+
+    with patch(
+        "scripts.diag.simular_calibracion_score.os.environ.get",
+        side_effect=lambda key, default=None: "postgresql://fake" if key == "RAILWAY_DATABASE_URL" else default,
+    ), patch(
+        "scripts.diag.simular_calibracion_score.psycopg2.connect",
+        return_value=mock_conn,
+    ) as mock_pg_connect, patch(
+        "backend.database_config.get_connection_parameters",
+        return_value=mock_cfg,
+    ) as mock_get_cfg:
+        conn = _connect()
+
+    # get_connection_parameters llamado sin argumentos
+    mock_get_cfg.assert_called_once_with()
+
+    # psycopg2.connect no debe recibir un DSN posicional (string crudo)
+    pos_args = mock_pg_connect.call_args[0] if mock_pg_connect.call_args else ()
+    assert len(pos_args) == 0, (
+        "psycopg2.connect no debe recibir un DSN en crudo como argumento posicional"
+    )
+
+    # set_session(readonly=True) debe haberse llamado
+    mock_conn.set_session.assert_called_once_with(readonly=True)

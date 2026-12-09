@@ -42,10 +42,15 @@ jobs:
       - name: Run simulation (read-only)
         env:
           RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+          SIM_PROGRAM_IDS: ${{ github.event.inputs.program_ids }}
         run: |
-          echo "Mode: read-only"
-          ARGS=""
-          if [ -n "${{ github.event.inputs.program_ids }}" ]; then
-            ARGS="--program-ids ${{ github.event.inputs.program_ids }}"
+          ARGS=()
+          if [ -n "$SIM_PROGRAM_IDS" ]; then
+            ARGS+=(--program-ids "$SIM_PROGRAM_IDS")
           fi
-          python scripts/diag/simular_calibracion_score.py $ARGS
+          OUTPUT=$(python scripts/diag/simular_calibracion_score.py "${ARGS[@]}")
+          echo "$OUTPUT"
+          if ! echo "$OUTPUT" | grep -q "^Mode: read-only"; then
+            echo "ERROR: el script no imprimio 'Mode: read-only' como primera linea" >&2
+            exit 1
+          fi
