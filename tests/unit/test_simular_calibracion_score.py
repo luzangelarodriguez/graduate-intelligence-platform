@@ -190,3 +190,90 @@ def test_connect_uses_get_connection_parameters_without_kwargs():
 
     # set_session(readonly=True) debe haberse llamado
     mock_conn.set_session.assert_called_once_with(readonly=True)
+
+
+# ---------------------------------------------------------------------------
+# test_sql_columns_exist_in_ddl (test estatico de columnas)
+# ---------------------------------------------------------------------------
+
+def _get_ddl_columns(table_name: str) -> set:
+    """Extrae columnas definidas para una tabla en las migraciones del repo."""
+    migrations_dir = ROOT_DIR / "database" / "migrations"
+    cols = set()
+    import re
+
+    # Patrones: CREATE TABLE ... (col TYPE, ...) y ALTER TABLE ... ADD COLUMN col TYPE
+    create_pattern = re.compile(
+        rf"CREATE TABLE IF NOT EXISTS (?:public\.)?{re.escape(table_name)}\s*\((.*?)\);",
+        re.DOTALL | re.IGNORECASE,
+    )
+    alter_pattern = re.compile(
+        rf"ALTER TABLE (?:public\.)?{re.escape(table_name)}\s+ADD COLUMN(?:\s+IF NOT EXISTS)?\s+(\w+)",
+        re.IGNORECASE,
+    )
+
+    for sql_file in sorted(migrations_dir.glob("*.sql")):
+        content = sql_file.read_text(encoding="utf-8")
+        for m in create_pattern.finditer(content):
+            body = m.group(1)
+            for line in body.split("\n"):
+                line = line.strip().rstrip(",")
+                # skip constraints
+                if line.upper().startswith(("PRIMARY KEY", "UNIQUE", "CHECK", "FOREIGN KEY", "CONSTRAINT")):
+                    continue
+                col_name = line.split()[0] if line.split() else ""
+                if col_name and col_name.isidentifier():
+                    cols.add(col_name.lower())
+        for m in alter_pattern.finditer(content):
+            cols.add(m.group(1).lower())
+
+    return cols
+
+
+def test_sql_matches_uses_valid_columns():
+    """
+    _SQL_MATCHES solo debe referenciar columnas de ml_program_job_matches
+    que existen en el DDL (migrations/*.sql).
+    Las columnas extraidas de raw_features (via ->>'col') estan exentas del check
+    ya que son claves JSONB, no columnas de tabla.
+    """
+    import re
+    from scripts.diag.simular_calibracion_score import _SQL_MATCHES
+
+    ddl_cols = _get_ddl_columns("ml_program_job_matches")
+    assert ddl_cols, "No se encontraron columnas de ml_program_job_matches en las migraciones"
+
+    # Columnas directas referenciadas como m.<col> (excluye raw_features->>'...')
+    direct_refs = set(re.findall(r"\bm\.(\w+)\b", _SQL_MATCHES))
+    # Excluir referencias a raw_features (acceso JSONB) y alias internos del SQL
+    jsonb_keys = set(re.findall(r"raw_features->>'(\w+)'", _SQL_MATCHES))
+    # Estos son accesos JSONB, no columnas directas; solo verificamos las columnas reales
+    direct_cols = direct_refs - {"raw_features"}  # raw_features es la columna JSONB (si existe en DDL)
+
+    unknown = direct_cols - ddl_cols - {"raw_features"}
+    assert not unknown, (
+        f"_SQL_MATCHES referencia columnas inexistentes en ml_program_job_matches: {unknown}\n"
+        f"Columnas conocidas del DDL: {sorted(ddl_cols)}"
+    )
+
+
+def test_sql_programs_uses_valid_columns():
+    """
+    _SQL_PROGRAMS solo debe referenciar columnas de especializaciones que existen en el DDL.
+    """
+    import re
+    from scripts.diag.simular_calibracion_score import _SQL_PROGRAMS
+
+    ddl_cols = _get_ddl_columns("especializaciones")
+    assert ddl_cols, "No se encontraron columnas de especializaciones en las migraciones"
+
+    # SELECT <col>, <col> FROM especializaciones
+    select_part = re.search(r"SELECT\s+(.*?)\s+FROM", _SQL_PROGRAMS, re.DOTALL | re.IGNORECASE)
+    if select_part:
+        cols_str = select_part.group(1)
+        cols = {c.strip().lower() for c in cols_str.split(",") if c.strip().isidentifier()}
+        unknown = cols - ddl_cols
+        assert not unknown, (
+            f"_SQL_PROGRAMS referencia columnas inexistentes en especializaciones: {unknown}\n"
+            f"Columnas conocidas del DDL: {sorted(ddl_cols)}"
+        )

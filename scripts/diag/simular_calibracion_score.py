@@ -99,20 +99,29 @@ _SQL_MATCHES = """
 WITH ranked AS (
     SELECT
         m.id,
-        m.program_id,
-        m.job_id,
-        m.semantic_score,
-        m.pertinence_score,
-        m.coverage_score,
-        m.density_score,
+        m.especializacion_id,
+        m.empleo_id,
+        -- scores almacenados en la tabla
         m.score_match,
         m.relevance_label,
+        m.role_alignment,
+        m.skill_overlap_score,
+        m.job_skill_density,
+        -- arrays JSONB
         m.skills_en_comun,
         m.skills_empleo,
+        -- texto
         m.job_title,
+        m.company,
         m.run_id,
+        -- scores de ML guardados en raw_features JSONB (semantic/pertinence/density/coverage)
+        (m.raw_features->>'semantic_score')::numeric  AS semantic_score,
+        (m.raw_features->>'pertinence_score')::numeric AS pertinence_score,
+        (m.raw_features->>'coverage_score')::numeric   AS coverage_score,
+        (m.raw_features->>'density_score')::numeric    AS density_score,
+        (m.raw_features->>'bm25_score')::numeric       AS bm25_score,
         ROW_NUMBER() OVER (
-            PARTITION BY m.program_id
+            PARTITION BY m.especializacion_id
             ORDER BY m.run_id DESC, m.id DESC
         ) AS rn
     FROM ml_program_job_matches m
@@ -121,9 +130,10 @@ WITH ranked AS (
 SELECT * FROM ranked WHERE rn = 1
 """
 
+# especializaciones: id, nombre (no hay nombre_corto; migration 002)
 _SQL_PROGRAMS = """
-SELECT id, nombre_corto, nombre
-FROM ml_programs
+SELECT id, nombre
+FROM especializaciones
 WHERE id = ANY(%(ids)s)
 """
 
@@ -330,7 +340,7 @@ def run(program_ids: Optional[List[int]], window: int) -> None:
 
             # Cargar matches
             if program_ids:
-                where = "WHERE m.program_id = ANY(%(ids)s)"
+                where = "WHERE m.especializacion_id = ANY(%(ids)s)"
                 cur.execute(
                     _SQL_MATCHES.format(where_clause=where),
                     {"ids": program_ids},
@@ -339,14 +349,14 @@ def run(program_ids: Optional[List[int]], window: int) -> None:
                 cur.execute(_SQL_MATCHES.format(where_clause=""))
             rows = [dict(r) for r in cur.fetchall()]
 
-            # Cargar nombres de programas
-            all_prog_ids = list({r["program_id"] for r in rows if r.get("program_id")})
+            # Cargar nombres de programas desde especializaciones
+            all_prog_ids = list({r["especializacion_id"] for r in rows if r.get("especializacion_id")})
             prog_names: Dict[int, str] = {}
             if all_prog_ids:
                 cur.execute(_SQL_PROGRAMS, {"ids": all_prog_ids})
                 for pr in cur.fetchall():
                     prog_names[pr["id"]] = (
-                        pr.get("nombre_corto") or pr.get("nombre") or f"prog_{pr['id']}"
+                        pr.get("nombre") or f"espec_{pr['id']}"
                     )
 
     finally:
@@ -374,10 +384,10 @@ def run(program_ids: Optional[List[int]], window: int) -> None:
         )
         print()
 
-    # Agrupar por programa
+    # Agrupar por programa (especializacion_id)
     by_prog: Dict[int, List[Dict]] = {}
     for entry in computed:
-        pid = entry.get("program_id", 0)
+        pid = entry.get("especializacion_id", 0)
         by_prog.setdefault(pid, []).append(entry)
 
     output_lines: List[str] = []
