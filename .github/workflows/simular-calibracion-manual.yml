@@ -1,0 +1,51 @@
+name: Simular calibración del score (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      program_ids:
+        description: "IDs de programas separados por coma (vacío = todos)"
+        required: false
+        default: ""
+
+jobs:
+  simular:
+    name: Simulación de calibración
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install -q psycopg2-binary python-dotenv
+
+      - name: Validate program_ids input
+        env:
+          PROGRAM_IDS: ${{ github.event.inputs.program_ids }}
+        run: |
+          if [ -n "$PROGRAM_IDS" ]; then
+            if ! echo "$PROGRAM_IDS" | grep -qE '^[0-9,]*$'; then
+              echo "ERROR: program_ids must match ^[0-9,]*$" >&2
+              exit 1
+            fi
+          fi
+          echo "Input validation passed"
+
+      - name: Run simulation (read-only)
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          echo "Mode: read-only"
+          ARGS=""
+          if [ -n "${{ github.event.inputs.program_ids }}" ]; then
+            ARGS="--program-ids ${{ github.event.inputs.program_ids }}"
+          fi
+          python scripts/diag/simular_calibracion_score.py $ARGS
