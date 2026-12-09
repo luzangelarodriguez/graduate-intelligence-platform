@@ -12,7 +12,6 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from scripts.ingesta.limpiar_skill_proteccion_datos import (
-    _check_empleo_skills,
     _count_remaining,
     breakdown_by_program,
     breakdown_by_source,
@@ -125,24 +124,6 @@ class TestBreakdownByProgram:
 
 
 class TestTransactionSafety:
-    def test_empleo_skills_missing_does_not_query_count(self) -> None:
-        """When to_regclass returns False, _check_empleo_skills must NOT query empleo_skills."""
-        mock_cur = MagicMock()
-        mock_cur.fetchone.return_value = {"exists": False}
-        result = _check_empleo_skills(mock_cur)
-        # Only one execute call (the to_regclass check), never the COUNT query
-        assert mock_cur.execute.call_count == 1
-        assert "not exist" in result.lower()
-
-    def test_empleo_skills_exists_queries_count(self) -> None:
-        """When to_regclass returns True, _check_empleo_skills queries the count."""
-        mock_cur = MagicMock()
-        mock_cur.fetchone.side_effect = [{"exists": True}, {"n": 7}]
-        result = _check_empleo_skills(mock_cur)
-        assert mock_cur.execute.call_count == 2
-        assert "7" in result
-        assert "NOT touched" in result
-
     def test_count_remaining_returns_correct_count(self) -> None:
         """_count_remaining returns the int from the cursor query."""
         mock_cur = MagicMock()
@@ -154,6 +135,52 @@ class TestTransactionSafety:
         mock_cur = MagicMock()
         mock_cur.fetchall.return_value = [{"n": 0}]
         assert _count_remaining(mock_cur, [1, 2]) == 0
+
+
+class TestApplyCleanPath:
+    def test_check_empleo_skills_no_longer_exists(self) -> None:
+        """_check_empleo_skills must not exist in the module after the fix."""
+        import scripts.ingesta.limpiar_skill_proteccion_datos as mod
+        assert not hasattr(mod, "_check_empleo_skills"), (
+            "_check_empleo_skills was not removed from the module"
+        )
+
+    def test_apply_does_not_execute_empleo_or_program_queries(self) -> None:
+        """In apply mode, only essential queries run; no empleo_skills or ml_program_job_matches."""
+        import scripts.ingesta.limpiar_skill_proteccion_datos as mod
+
+        candidates = [{"id": 1, "job_id": "10"}]
+        job_rows = [{"job_id": "10", "concat_text": "politica de privacidad", "source": "computrabajo"}]
+        # fetchall returns: candidates, then job_rows, then verify (count=0)
+        mock_cur = MagicMock()
+        mock_cur.fetchall.side_effect = [candidates, job_rows, [{"n": 0}]]
+        mock_cur.fetchone.return_value = {"ok": 1}
+        mock_cur.rowcount = 1
+        mock_cur.__enter__ = lambda s: s
+        mock_cur.__exit__ = MagicMock(return_value=False)
+
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value = mock_cur
+
+        import io
+        from contextlib import redirect_stdout
+        import tempfile
+
+        with patch("scripts.ingesta.limpiar_skill_proteccion_datos._connect", return_value=mock_conn):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                mod.run(
+                    dry_run=False,
+                    backup_out=Path(tempfile.mkdtemp()),
+                    guard_max_rows=260,
+                )
+
+        output = out.getvalue()
+        assert "empleo_skills check" not in output
+        assert "ml_program_job_matches" not in output
+        # Verify DELETE was called (apply mode)
+        executed_sqls = [str(call.args[0]) for call in mock_cur.execute.call_args_list]
+        assert any("DELETE" in s for s in executed_sqls)
 
 
 class TestConnect:
