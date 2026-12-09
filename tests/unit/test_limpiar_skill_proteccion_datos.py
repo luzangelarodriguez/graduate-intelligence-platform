@@ -12,6 +12,8 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from scripts.ingesta.limpiar_skill_proteccion_datos import (
+    _check_empleo_skills,
+    _count_remaining,
     breakdown_by_program,
     breakdown_by_source,
     classify_rows,
@@ -120,6 +122,38 @@ class TestBreakdownByProgram:
 
     def test_empty_rows(self) -> None:
         assert breakdown_by_program([], {}) == {}
+
+
+class TestTransactionSafety:
+    def test_empleo_skills_missing_does_not_query_count(self) -> None:
+        """When to_regclass returns False, _check_empleo_skills must NOT query empleo_skills."""
+        mock_cur = MagicMock()
+        mock_cur.fetchone.return_value = {"exists": False}
+        result = _check_empleo_skills(mock_cur)
+        # Only one execute call (the to_regclass check), never the COUNT query
+        assert mock_cur.execute.call_count == 1
+        assert "not exist" in result.lower()
+
+    def test_empleo_skills_exists_queries_count(self) -> None:
+        """When to_regclass returns True, _check_empleo_skills queries the count."""
+        mock_cur = MagicMock()
+        mock_cur.fetchone.side_effect = [{"exists": True}, {"n": 7}]
+        result = _check_empleo_skills(mock_cur)
+        assert mock_cur.execute.call_count == 2
+        assert "7" in result
+        assert "NOT touched" in result
+
+    def test_count_remaining_returns_correct_count(self) -> None:
+        """_count_remaining returns the int from the cursor query."""
+        mock_cur = MagicMock()
+        mock_cur.fetchall.return_value = [{"n": 3}]
+        assert _count_remaining(mock_cur, [1, 2, 3]) == 3
+
+    def test_count_remaining_zero_means_all_deleted(self) -> None:
+        """_count_remaining == 0 means DELETE was complete."""
+        mock_cur = MagicMock()
+        mock_cur.fetchall.return_value = [{"n": 0}]
+        assert _count_remaining(mock_cur, [1, 2]) == 0
 
 
 class TestConnect:
