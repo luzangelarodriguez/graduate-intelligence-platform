@@ -277,3 +277,66 @@ def test_sql_programs_uses_valid_columns():
             f"_SQL_PROGRAMS referencia columnas inexistentes en especializaciones: {unknown}\n"
             f"Columnas conocidas del DDL: {sorted(ddl_cols)}"
         )
+
+
+# ---------------------------------------------------------------------------
+# test_sql_matches_all_rows_last_run (3a): sin rn=1, usa MAX(run_id)
+# ---------------------------------------------------------------------------
+
+def test_sql_matches_all_rows_last_run():
+    """
+    _SQL_MATCHES no debe usar ROW_NUMBER/rn=1 (que devolvería 1 fila por programa)
+    y debe usar MAX(run_id) para traer TODAS las filas del ultimo run.
+    """
+    import re
+    from scripts.diag.simular_calibracion_score import _SQL_MATCHES
+
+    sql_upper = _SQL_MATCHES.upper()
+
+    assert "RN = 1" not in sql_upper and "RN=1" not in sql_upper, (
+        "_SQL_MATCHES no debe usar 'rn = 1' (devolveria solo 1 fila por programa)"
+    )
+    assert "ROW_NUMBER" not in sql_upper, (
+        "_SQL_MATCHES no debe usar ROW_NUMBER() para filtrar el ultimo run"
+    )
+    assert "MAX(RUN_ID)" in sql_upper, (
+        "_SQL_MATCHES debe usar MAX(run_id) para identificar el ultimo run por programa"
+    )
+
+
+# ---------------------------------------------------------------------------
+# test_column_mapping_role_alignment_to_semantic (3b): mapeo columnas
+# ---------------------------------------------------------------------------
+
+def test_column_mapping_role_alignment_to_semantic():
+    """
+    _SQL_MATCHES debe mapear:
+      role_alignment      AS semantic_score
+      skill_overlap_score AS pertinence_score
+      job_skill_density   AS density_score
+    Confirmado en save_matches ~linea 1898-1907 de academic_relevance_engine.py.
+    """
+    import re
+    from scripts.diag.simular_calibracion_score import _SQL_MATCHES
+
+    sql_lower = _SQL_MATCHES.lower()
+
+    assert "role_alignment" in sql_lower and "semantic_score" in sql_lower, (
+        "_SQL_MATCHES debe mapear role_alignment AS semantic_score"
+    )
+    assert "skill_overlap_score" in sql_lower and "pertinence_score" in sql_lower, (
+        "_SQL_MATCHES debe mapear skill_overlap_score AS pertinence_score"
+    )
+    assert "job_skill_density" in sql_lower and "density_score" in sql_lower, (
+        "_SQL_MATCHES debe mapear job_skill_density AS density_score"
+    )
+    # No debe leer raw_features para estos scores
+    assert "raw_features->>'semantic_score'" not in sql_lower, (
+        "_SQL_MATCHES no debe leer semantic_score de raw_features JSONB"
+    )
+    assert "raw_features->>'pertinence_score'" not in sql_lower, (
+        "_SQL_MATCHES no debe leer pertinence_score de raw_features JSONB"
+    )
+    assert "raw_features->>'density_score'" not in sql_lower, (
+        "_SQL_MATCHES no debe leer density_score de raw_features JSONB"
+    )

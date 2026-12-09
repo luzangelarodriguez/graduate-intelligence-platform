@@ -96,38 +96,36 @@ def _connect() -> psycopg2.extensions.connection:
 # ---------------------------------------------------------------------------
 
 _SQL_MATCHES = """
-WITH ranked AS (
-    SELECT
-        m.id,
-        m.especializacion_id,
-        m.empleo_id,
-        -- scores almacenados en la tabla
-        m.score_match,
-        m.relevance_label,
-        m.role_alignment,
-        m.skill_overlap_score,
-        m.job_skill_density,
-        -- arrays JSONB
-        m.skills_en_comun,
-        m.skills_empleo,
-        -- texto
-        m.job_title,
-        m.company,
-        m.run_id,
-        -- scores de ML guardados en raw_features JSONB (semantic/pertinence/density/coverage)
-        (m.raw_features->>'semantic_score')::numeric  AS semantic_score,
-        (m.raw_features->>'pertinence_score')::numeric AS pertinence_score,
-        (m.raw_features->>'coverage_score')::numeric   AS coverage_score,
-        (m.raw_features->>'density_score')::numeric    AS density_score,
-        (m.raw_features->>'bm25_score')::numeric       AS bm25_score,
-        ROW_NUMBER() OVER (
-            PARTITION BY m.especializacion_id
-            ORDER BY m.run_id DESC, m.id DESC
-        ) AS rn
-    FROM ml_program_job_matches m
-    {where_clause}
-)
-SELECT * FROM ranked WHERE rn = 1
+-- Selecciona TODAS las filas del ultimo run de cada programa.
+-- Mapeo de columnas (confirmado en save_matches, engine.py ~1892-1910):
+--   role_alignment      <- semantic_score
+--   skill_overlap_score <- pertinence_score (F1 * 100)
+--   job_skill_density   <- density_score
+-- coverage_score no se almacena; se deriva en Python como
+--   n_comunes / min(ventana, n_skills_programa) * 100
+SELECT
+    m.id,
+    m.especializacion_id,
+    m.empleo_id,
+    m.score_match,
+    m.relevance_label,
+    m.role_alignment      AS semantic_score,
+    m.skill_overlap_score AS pertinence_score,
+    m.job_skill_density   AS density_score,
+    m.skills_en_comun,
+    m.skills_empleo,
+    m.job_title,
+    m.company,
+    m.run_id
+FROM ml_program_job_matches m
+JOIN (
+    SELECT especializacion_id, MAX(run_id) AS run_id
+    FROM ml_program_job_matches
+    {inner_where}
+    GROUP BY especializacion_id
+) latest ON latest.especializacion_id = m.especializacion_id
+        AND latest.run_id = m.run_id
+{outer_where}
 """
 
 # especializaciones: id, nombre (no hay nombre_corto; migration 002)
@@ -205,7 +203,6 @@ def _compute_variants(
     pertinence_stored = _safe_float(row.get("pertinence_score")) or 0.0
     density_stored = _safe_float(row.get("density_score")) or 0.0
     score_match = _safe_float(row.get("score_match")) or 0.0
-    coverage_stored = _safe_float(row.get("coverage_score")) or 0.0
 
     semantic = _safe_float(row.get("semantic_score"))
     sem_derived = False
@@ -223,6 +220,15 @@ def _compute_variants(
 
     n_comunes = len(common_skills)
     n_job = len(job_skills) if job_skills else max(1, n_comunes)
+
+    # coverage_score no se almacena en la tabla; derivar como en el engine:
+    # coverage = n_comunes / min(window, n_skills_programa) * 100
+    # Aqui n_skills_programa no esta disponible (no se guarda), usamos window como proxy.
+    # Verificacion: F1(coverage, density) deberia reproducir pertinence_stored.
+    coverage_derived = n_comunes / max(window, 1) * 100.0
+    denom_check = coverage_derived + density_stored
+    pert_reproduced = 2 * coverage_derived * density_stored / denom_check if denom_check > 0 else 0.0
+    coverage_mismatch = abs(pert_reproduced - pertinence_stored) > 2.0  # tolerancia 2 puntos
 
     n_domain = _count_domain_skills(common_skills)
 
@@ -277,6 +283,9 @@ def _compute_variants(
         "_n_comunes": n_comunes,
         "_n_domain": n_domain,
         "_density": round(density_stored, 2),
+        "_coverage_derived": round(coverage_derived, 2),
+        "_pert_reproduced": round(pert_reproduced, 2),
+        "_coverage_mismatch": coverage_mismatch,
     }
 
 
@@ -340,13 +349,17 @@ def run(program_ids: Optional[List[int]], window: int) -> None:
 
             # Cargar matches
             if program_ids:
-                where = "WHERE m.especializacion_id = ANY(%(ids)s)"
+                inner_where = "WHERE especializacion_id = ANY(%(ids)s)"
+                outer_where = "WHERE m.especializacion_id = ANY(%(ids)s)"
                 cur.execute(
-                    _SQL_MATCHES.format(where_clause=where),
+                    _SQL_MATCHES.format(
+                        inner_where=inner_where,
+                        outer_where=outer_where,
+                    ),
                     {"ids": program_ids},
                 )
             else:
-                cur.execute(_SQL_MATCHES.format(where_clause=""))
+                cur.execute(_SQL_MATCHES.format(inner_where="", outer_where=""))
             rows = [dict(r) for r in cur.fetchall()]
 
             # Cargar nombres de programas desde especializaciones
@@ -381,6 +394,22 @@ def run(program_ids: Optional[List[int]], window: int) -> None:
         print(
             f"NOTA: semantic_score derivado para {sem_derived_count} matches "
             f"(formula: (score_match - 0.45*pert) / 0.55)."
+        )
+        print()
+
+    mismatch_count = sum(1 for e in computed if e["_variants"].get("_coverage_mismatch"))
+    if mismatch_count:
+        print(
+            f"AVISO: coverage derivado (n_comunes/window) NO reproduce pertinence_score "
+            f"almacenado en {mismatch_count} de {len(computed)} matches (tolerancia >2 pts). "
+            f"Esto indica que n_skills_programa != window ({PROGRAM_SKILLS_WINDOW}) en esos casos. "
+            f"Las variantes D y E usan el coverage derivado como aproximacion."
+        )
+        print()
+    else:
+        print(
+            f"OK: coverage derivado (n_comunes/window={PROGRAM_SKILLS_WINDOW}) reproduce "
+            f"pertinence_score almacenado con tolerancia <=2 pts en todos los matches."
         )
         print()
 
