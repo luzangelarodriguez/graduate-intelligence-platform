@@ -127,19 +127,32 @@ interface RediseniJob {
 }
 
 // ─── Static program metadata ──────────────────────────────────────────────────
-const PROGRAMS = [
-  { id: 13,  label: 'Visual Analytics & Big Data',    nombre: 'Especialización en Visual Analytics y Big Data', creditos: 30, duracion: '2', periodicidad: 'Semestral' },
-  { id: 11,  label: 'Inteligencia Artificial',        nombre: 'Especialización en Inteligencia Artificial',     creditos: 30, duracion: '2', periodicidad: 'Semestral' },
-  { id: 108, label: 'Especialización en Criminología', nombre: 'Especialización en Criminología',               creditos: 24, duracion: '2', periodicidad: 'Semestral' },
-  { id: 20,  label: 'Neuropsicología y Educación',    nombre: 'Especialización en Neuropsicología y Educación', creditos: 30, duracion: '2', periodicidad: 'Semestral' },
-  { id: 9,   label: 'Dirección y Gestión de Proyectos', nombre: 'Especialización en Dirección y Gestión de Proyectos', creditos: 24, duracion: '2', periodicidad: 'Semestral' },
-  { id: 109, label: 'Ingeniería Informática',           nombre: 'Ingeniería Informática',                             creditos: null, duracion: '4', periodicidad: 'Semestral' },
-  { id: 146, label: 'Marketing y Publicidad',           nombre: 'Pregrado en Marketing y Publicidad',                creditos: null, duracion: '5', periodicidad: 'Semestral' },
-  { id: 147, label: 'Negocios Internacionales',         nombre: 'Pregrado en Negocios Internacionales',              creditos: null, duracion: '5', periodicidad: 'Semestral' },
-  { id: 148, label: 'Educación Infantil',               nombre: 'Pregrado en Educación Infantil',                    creditos: null, duracion: '4', periodicidad: 'Semestral' },
-  { id: 149, label: 'Contaduría Pública',               nombre: 'Pregrado en Contaduría Pública',                     creditos: null, duracion: null, periodicidad: 'Semestral' },
-  { id: 150, label: 'Seguridad y Salud en el Trabajo', nombre: 'Pregrado en Administración de la Seguridad y Salud en el Trabajo', creditos: null, duracion: null, periodicidad: 'Semestral' },
+// nivel is authoritative here — not inferred from name.
+// pregrado: 109, 146, 147, 148, 149, 150
+// especializacion: everything else (1–26, 108)
+export type NivelPrograma = 'pregrado' | 'especializacion';
+
+export const PROGRAMS = [
+  { id: 13,  nivel: 'especializacion' as NivelPrograma, label: 'Visual Analytics & Big Data',    nombre: 'Especialización en Visual Analytics y Big Data', creditos: 30, duracion: '2', periodicidad: 'Semestral' },
+  { id: 11,  nivel: 'especializacion' as NivelPrograma, label: 'Inteligencia Artificial',        nombre: 'Especialización en Inteligencia Artificial',     creditos: 30, duracion: '2', periodicidad: 'Semestral' },
+  { id: 108, nivel: 'especializacion' as NivelPrograma, label: 'Especialización en Criminología', nombre: 'Especialización en Criminología',               creditos: 24, duracion: '2', periodicidad: 'Semestral' },
+  { id: 20,  nivel: 'especializacion' as NivelPrograma, label: 'Neuropsicología y Educación',    nombre: 'Especialización en Neuropsicología y Educación', creditos: 30, duracion: '2', periodicidad: 'Semestral' },
+  { id: 9,   nivel: 'especializacion' as NivelPrograma, label: 'Dirección y Gestión de Proyectos', nombre: 'Especialización en Dirección y Gestión de Proyectos', creditos: 24, duracion: '2', periodicidad: 'Semestral' },
+  { id: 109, nivel: 'pregrado'        as NivelPrograma, label: 'Ingeniería Informática',           nombre: 'Ingeniería Informática',                             creditos: null, duracion: '4', periodicidad: 'Semestral' },
+  { id: 146, nivel: 'pregrado'        as NivelPrograma, label: 'Marketing y Publicidad',           nombre: 'Pregrado en Marketing y Publicidad',                creditos: null, duracion: '5', periodicidad: 'Semestral' },
+  { id: 147, nivel: 'pregrado'        as NivelPrograma, label: 'Negocios Internacionales',         nombre: 'Pregrado en Negocios Internacionales',              creditos: null, duracion: '5', periodicidad: 'Semestral' },
+  { id: 148, nivel: 'pregrado'        as NivelPrograma, label: 'Educación Infantil',               nombre: 'Pregrado en Educación Infantil',                    creditos: null, duracion: '4', periodicidad: 'Semestral' },
+  { id: 149, nivel: 'pregrado'        as NivelPrograma, label: 'Contaduría Pública',               nombre: 'Pregrado en Contaduría Pública',                     creditos: null, duracion: null, periodicidad: 'Semestral' },
+  { id: 150, nivel: 'pregrado'        as NivelPrograma, label: 'Seguridad y Salud en el Trabajo', nombre: 'Pregrado en Administración de la Seguridad y Salud en el Trabajo', creditos: null, duracion: null, periodicidad: 'Semestral' },
 ];
+
+export function nivelForId(id: number): NivelPrograma {
+  return PROGRAMS.find(p => p.id === id)?.nivel ?? 'especializacion';
+}
+
+export function firstProgramOfNivel(nivel: NivelPrograma): number {
+  return PROGRAMS.find(p => p.nivel === nivel)?.id ?? PROGRAMS[0].id;
+}
 
 // ─── Nav items ────────────────────────────────────────────────────────────────
 type ViewId = 'resumen' | 'mercado' | 'programa' | 'cobertura' | 'recomendaciones' | 'contexto';
@@ -3858,6 +3871,13 @@ function ViewContexto({ meta, programaId, coberturaPct, skills }: ViewProps) {
 
 // ─── Main page ────────────────────────────────────────────────────────────────
 export default function ObservatorioStorytelling() {
+  // Initialise from ?program= URL param; fall back to 13 (first especialización).
+  const initId = (() => {
+    const raw = new URLSearchParams(window.location.search).get('program');
+    const n = raw ? parseInt(raw, 10) : NaN;
+    return !isNaN(n) && PROGRAMS.some(p => p.id === n) ? n : 13;
+  })();
+
   const [summary, setSummary]               = useState<Summary | null>(null);
   const [skills, setSkills]                 = useState<SkillsAnalysis | null>(null);
   const [univ, setUniv]                     = useState<UniversityData | null>(null);
@@ -3865,7 +3885,8 @@ export default function ObservatorioStorytelling() {
   const [ofertaDemandaError, setOfertaDemandaError] = useState(false);
   const [loading, setLoading]               = useState(true);
   const [isFallback, setIsFallback]         = useState(false);
-  const [programaId, setProgramaId]         = useState(13);
+  const [programaId, setProgramaId]         = useState(initId);
+  const [nivel, setNivel]                   = useState<NivelPrograma>(nivelForId(initId));
   const [activeView, setActiveView]         = useState<ViewId>('resumen');
   const [pipelineLogOpen, setPipelineLogOpen] = useState(false);
   const [pipelineStatus, setPipelineStatus]   = useState<string>('idle');
@@ -3876,6 +3897,26 @@ export default function ObservatorioStorytelling() {
   const [skillsFailed, setSkillsFailed]       = useState(false);
   const pollRef         = useRef<ReturnType<typeof setInterval> | null>(null);
   const redesignPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Keep ?program= URL param in sync with selected program
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('program', String(programaId));
+    window.history.replaceState(null, '', url.toString());
+  }, [programaId]);
+
+  // Handler: change nivel segment — keep current program if it belongs to new nivel,
+  // otherwise switch to the first program in the new nivel.
+  function handleNivelChange(newNivel: NivelPrograma) {
+    setNivel(newNivel);
+    const currentStillValid = PROGRAMS.find(p => p.id === programaId)?.nivel === newNivel;
+    if (!currentStillValid) {
+      setProgramaId(firstProgramOfNivel(newNivel));
+    }
+  }
+
+  // Filtered program list for the current nivel
+  const programasDelNivel = PROGRAMS.filter(p => p.nivel === nivel);
 
   // Fetch summary
   useEffect(() => {
@@ -4108,14 +4149,49 @@ export default function ObservatorioStorytelling() {
             Observatorio
           </div>
 
+          {/* Nivel segmented control */}
+          <div
+            role="group"
+            aria-label="Nivel académico"
+            style={{ display: 'flex', borderRadius: 6, overflow: 'hidden', border: '1px solid rgba(255,255,255,0.15)', marginBottom: 8 }}
+          >
+            {(['especializacion', 'pregrado'] as NivelPrograma[]).map(n => {
+              const active = nivel === n;
+              return (
+                <button
+                  key={n}
+                  role="radio"
+                  aria-checked={active}
+                  aria-label={n === 'especializacion' ? 'Especialización' : 'Pregrado'}
+                  onClick={() => handleNivelChange(n)}
+                  style={{
+                    flex: 1,
+                    padding: '5px 4px',
+                    fontSize: 9,
+                    fontWeight: active ? 700 : 400,
+                    letterSpacing: '0.04em',
+                    background: active ? 'rgba(99,102,241,0.35)' : 'transparent',
+                    color: active ? '#fff' : 'rgba(255,255,255,0.45)',
+                    border: 'none',
+                    cursor: 'pointer',
+                    transition: 'background 0.12s, color 0.12s',
+                  }}
+                >
+                  {n === 'especializacion' ? 'Especialización' : 'Pregrado'}
+                </button>
+              );
+            })}
+          </div>
+
           {/* Program selector */}
           <div style={{ background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 7, padding: '7px 10px' }}>
             <div style={{ fontSize: 8, fontWeight: 700, letterSpacing: '0.10em', textTransform: 'uppercase' as const, color: 'rgba(255,255,255,0.35)', marginBottom: 4 }}>Programa</div>
             <select
               value={programaId}
-              onChange={e => setProgramaId(Number(e.target.value))}
+              aria-label="Seleccionar programa"
+              onChange={e => { const id = Number(e.target.value); setProgramaId(id); setNivel(nivelForId(id)); }}
               style={{ background: 'transparent', border: 'none', color: '#fff', fontSize: 11, fontWeight: 600, cursor: 'pointer', outline: 'none', width: '100%' }}>
-              {PROGRAMS.map(p => (
+              {programasDelNivel.map(p => (
                 <option key={p.id} value={p.id} style={{ color: '#111', background: '#fff' }}>{p.label}</option>
               ))}
             </select>
