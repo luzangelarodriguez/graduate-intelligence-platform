@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { useBreakpoint, type Breakpoint } from '../hooks/useBreakpoint';
 import unirLogoPng from '../assets/logos/UNIR_fundacion_vertical_blanco.png';
 import { blueGradient } from '../utils/chartColors';
 import {
@@ -34,6 +35,11 @@ const C = {
   goldBg:    '#FEF3C7',
   mid:       '#7B93D4',
 };
+
+// ─── Responsive grid helper ───────────────────────────────────────────────────
+function gc(bp: Breakpoint, desk: string, tab = '1fr', mob = '1fr'): string {
+  return bp === 'desktop' ? desk : bp === 'tablet' ? tab : mob;
+}
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 interface Programa {
@@ -493,7 +499,7 @@ function SkillTag({ skill, variant = 'default' }: { skill: string; variant?: 'de
   return <span className="rounded-full px-2 py-0.5 text-xs font-medium" style={{ background: `${m.bar}22`, color: m.color, border: `1px solid ${m.bar}44` }}>{skill}</span>;
 }
 
-function ProposalCard({ prop }: { prop: RedisenioPropuesta }) {
+function ProposalCard({ prop, bp = 'desktop' }: { prop: RedisenioPropuesta; bp?: Breakpoint }) {
   const [expanded, setExpanded] = useState(false);
   const confStyle: Record<string, { bg: string; color: string; label: string }> = {
     alta:  { bg: '#D1FAE5', color: '#065F46', label: 'Confianza alta'  },
@@ -510,8 +516,8 @@ function ProposalCard({ prop }: { prop: RedisenioPropuesta }) {
         <p style={{ fontSize: 13, fontWeight: 700, color: C.navy, margin: 0 }}>{prop.asignatura}</p>
         {conf && <span style={{ fontSize: 10, fontWeight: 700, background: conf.bg, color: conf.color, borderRadius: 20, padding: '2px 8px' }}>{conf.label}</span>}
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
-        <div style={{ padding: '14px 16px', borderRight: `1px solid ${C.border}`, background: '#F9FAFB' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: gc(bp, '1fr 1fr', '1fr 1fr', '1fr') }}>
+        <div style={{ padding: '14px 16px', borderRight: bp !== 'mobile' ? `1px solid ${C.border}` : 'none', borderBottom: bp === 'mobile' ? `1px solid ${C.border}` : 'none', background: '#F9FAFB' }}>
           <p style={{ fontSize: 9, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase' as const, color: '#6B7280', marginBottom: 8 }}>RAs Actuales</p>
           <p style={{ fontSize: 11, color: '#374151', lineHeight: 1.7, margin: 0, whiteSpace: 'pre-wrap' as const }}>{displayText}</p>
           {prop.ras_actuales_texto.length > TRUNCATE && (
@@ -664,6 +670,7 @@ interface ViewProps {
   onStartRedesign: () => void;
   onDownloadRedesign: () => void;
   onClearRedesign: () => void;
+  bp: Breakpoint;
 }
 
 // ─── Tipo-skill palette for market bar chart ──────────────────────────────────
@@ -795,7 +802,7 @@ function ViewResumen({ summary, prog, meta, veredicto, coberturaPct, empCompatib
     <div className="flex flex-col gap-4 lg:h-full lg:overflow-y-auto" style={{ padding: '20px 24px' }}>
 
       {/* ── Header ─────────────────────────────────────────────────────────── */}
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, flexShrink: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, flexShrink: 0, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
           <span style={{ fontSize: 22, lineHeight: 1, marginTop: 2 }}>🎓</span>
           <div>
@@ -803,7 +810,7 @@ function ViewResumen({ summary, prog, meta, veredicto, coberturaPct, empCompatib
             <p style={{ fontSize: 12, color: '#6B7280', margin: '3px 0 0' }}>{meta.nombre}</p>
           </div>
         </div>
-        <div style={{ textAlign: 'right', flexShrink: 0 }}>
+        <div style={{ textAlign: 'right', flexShrink: 1 }}>
           <p style={{ fontSize: 11, color: '#6B7280', margin: 0 }}>{totales.matches} vacantes evaluadas · Corte: {summary.fecha}</p>
           <p style={{ fontSize: 8, fontWeight: 800, color: '#D1D5DB', letterSpacing: '0.12em', textTransform: 'uppercase', margin: '4px 0 0' }}>DATOS QUE IMPULSAN FUTUROS</p>
         </div>
@@ -1093,7 +1100,7 @@ function alignSkill(skill: string, daItems: DeepAnalysisItem[]): { estado: 'alin
 
 // ─── ViewMercadoLaboral — Pertinencia frente al mercado (6 secciones) ────────
 
-function ViewMercadoLaboral({ prog, meta, veredicto, coberturaPct, skills, skillsMercadoDeduped, univ, totales, programaId }: ViewProps) {
+function ViewMercadoLaboral({ prog, meta, veredicto, coberturaPct, skills, skillsMercadoDeduped, univ, totales, programaId, bp }: ViewProps) {
   const [secTab, setSecTab] = useState<string>('perfiles');
   const [perfiles, setPerfiles] = useState<OccupationalProfile[]>([]);
   const [kpis, setKpis] = useState<{ total_ofertas: number; total_perfiles: number; total_skills: number } | null>(null);
@@ -1196,12 +1203,12 @@ function ViewMercadoLaboral({ prog, meta, veredicto, coberturaPct, skills, skill
     <div style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 18, height: '100%', overflowY: 'auto', background: C.bg }}>
 
       {/* ── Header ─────────────────────────────────────────────────────────────── */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
         <div>
           <h1 style={{ fontSize: 20, fontWeight: 800, color: C.navy, margin: '0 0 2px' }}>Pertinencia del programa frente al mercado laboral</h1>
           <p style={{ fontSize: 11, color: '#6B7280', margin: 0 }}>Evidencia para decisiones de renovación, fortalecimiento y actualización curricular</p>
         </div>
-        <p style={{ fontSize: 10, color: '#9CA3AF', margin: 0, textAlign: 'right', flexShrink: 0 }}>Corte: {new Date().toLocaleDateString('es-CO')}</p>
+        <p style={{ fontSize: 10, color: '#9CA3AF', margin: 0, textAlign: 'right', flexShrink: 1 }}>Corte: {new Date().toLocaleDateString('es-CO')}</p>
       </div>
 
       {/* ── SECCIÓN 1 — Lectura ejecutiva ─────────────────────────────────────── */}
@@ -1214,7 +1221,7 @@ function ViewMercadoLaboral({ prog, meta, veredicto, coberturaPct, skills, skill
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr) 200px', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: gc(bp, 'repeat(4, 1fr) 200px', 'repeat(2,1fr)', '1fr'), gap: 10 }}>
           {[
             { icon: '💼', value: nVacantesMuestra.toLocaleString('es-CO'), label: 'Vacantes en la muestra de mercado', sub: `${muestraTotal} con habilidades identificadas` },
             { icon: '👤', value: perfilesTotal, label: 'Perfiles ocupacionales', sub: `agrupados en ${familiasTotal} familias` },
@@ -1265,7 +1272,7 @@ function ViewMercadoLaboral({ prog, meta, veredicto, coberturaPct, skills, skill
 
         {/* Tab content */}
         {secTab === 'perfiles' && (
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: gc(bp, '1fr 1fr', '1fr 1fr', '1fr'), gap: 20 }}>
             {/* ── Familias y perfiles homologados ─────────────────────────── */}
             <div>
               <p style={{ fontSize: 12, fontWeight: 700, color: C.navy, margin: '0 0 10px' }}>Familias y perfiles ocupacionales más demandados</p>
@@ -1287,7 +1294,7 @@ function ViewMercadoLaboral({ prog, meta, veredicto, coberturaPct, skills, skill
                 return (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                     {/* KPI row */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: gc(bp, 'repeat(3, 1fr)', 'repeat(2,1fr)', '1fr'), gap: 6 }}>
                       {KPI_CARDS.map(kc => (
                         <div key={kc.label} style={{ background: '#F9FAFB', border: `1px solid ${C.border}`, borderRadius: 6, padding: '6px 8px' }}>
                           <div style={{ fontSize: kc.small ? 9 : 15, fontWeight: 800, color: kc.color, lineHeight: 1.1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{kc.value}</div>
@@ -1452,7 +1459,7 @@ function ViewMercadoLaboral({ prog, meta, veredicto, coberturaPct, skills, skill
             {loading ? <Spinner /> : sectores.reduce((a, s) => a + s.vacantes, 0) < 5
               ? <p style={{ fontSize: 11, color: '#9CA3AF', fontStyle: 'italic' }}>Sin datos suficientes de sector para este programa</p>
               : (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, alignItems: 'center' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: gc(bp, '1fr 1fr', '1fr 1fr', '1fr'), gap: 20, alignItems: 'center' }}>
                   <div>
                     {sectores.slice(0, 7).map((s, i) => (
                       <div key={s.sector} style={{ marginBottom: 8 }}>
@@ -1634,7 +1641,7 @@ function ViewMercadoLaboral({ prog, meta, veredicto, coberturaPct, skills, skill
             <p style={{ fontSize: 10, color: '#6B7280', margin: 0 }}>Síntesis y recomendaciones</p>
           </div>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr 1fr', gap: 16 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: gc(bp, '220px 1fr 1fr', '1fr', '1fr'), gap: 16 }}>
           {/* Veredicto curricular badge — S4 */}
           <div style={{ background: veredicto ? veredicto.bg : '#F9FAFB', borderRadius: 10, padding: '14px 16px', border: `1px solid ${veredicto ? veredicto.color + '33' : C.border}` }}>
             <p style={{ fontSize: 9, fontWeight: 700, color: veredicto ? veredicto.color : '#9CA3AF', textTransform: 'uppercase', letterSpacing: '0.1em', margin: '0 0 4px' }}>Veredicto curricular:</p>
@@ -1683,7 +1690,7 @@ function ViewMercadoLaboral({ prog, meta, veredicto, coberturaPct, skills, skill
             <p style={{ fontSize: 10, color: '#6B7280', margin: 0 }}>Evolución y contexto del mercado laboral</p>
           </div>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: gc(bp, '1fr 1fr', '1fr 1fr', '1fr'), gap: 20 }}>
           <div>
             <p style={{ fontSize: 11, fontWeight: 700, color: '#374151', margin: '0 0 10px' }}>Evolución de vacantes relacionadas</p>
             {loading ? <Spinner /> : <MiniTrendChart data={tendencia} />}
@@ -1834,7 +1841,7 @@ function MiniTrendChart({ data }: { data: TendenciaItem[] }) {
   );
 }
 
-function ViewPerfiles({ programaId, coberturaPct }: ViewProps) {
+function ViewPerfiles({ programaId, coberturaPct, bp }: ViewProps) {
   const [profiles, setProfiles]         = useState<OccupationalProfile[]>([]);
   const [profilesLoading, setProfilesLoading] = useState(true);
   const [selectedPerfil, setSelectedPerfil]   = useState<string | null>(null);
@@ -1968,7 +1975,7 @@ function ViewPerfiles({ programaId, coberturaPct }: ViewProps) {
       </div>
 
       {/* 3 — Perfiles + Requisitos */}
-      <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr', gap: 12 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: gc(bp, '220px 1fr', '1fr', '1fr'), gap: 12 }}>
         <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 10, padding: 16 }}>
           <h3 style={{ fontSize: 13, fontWeight: 700, color: C.navy, margin: '0 0 8px' }}>3 · Perfiles demandados</h3>
           <div style={{ width: 28, height: 2, background: '#F0A500', marginBottom: 12 }} />
@@ -2010,7 +2017,7 @@ function ViewPerfiles({ programaId, coberturaPct }: ViewProps) {
             : groupedSkills === null
               ? <Spinner />
               : (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: gc(bp, 'repeat(4, 1fr)', 'repeat(2,1fr)', '1fr'), gap: 12 }}>
                   {SKILL_COLS.map(col => {
                     const items = (groupedSkills[col.key] ?? []).slice(0, 5);
                     const colMax = items[0]?.vacantes ?? 1;
@@ -2045,7 +2052,7 @@ function ViewPerfiles({ programaId, coberturaPct }: ViewProps) {
       </div>
 
       {/* 5 — Alineación curricular */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 280px', gap: 12 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: gc(bp, '1fr 280px', '1fr', '1fr'), gap: 12 }}>
         <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 10, padding: 16, overflowX: 'auto' }}>
           <h3 style={{ fontSize: 13, fontWeight: 700, color: C.navy, margin: '0 0 8px' }}>
             5 · Respuesta curricular —{' '}
@@ -2126,7 +2133,7 @@ function ViewPerfiles({ programaId, coberturaPct }: ViewProps) {
       </div>
 
       {/* 6 — Contexto de mercado: sector, ciudad, tendencia */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: gc(bp, '1fr 1fr 1fr', 'repeat(2,1fr)', '1fr'), gap: 12 }}>
 
         {/* Sectores */}
         <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 10, padding: 16 }}>
@@ -2337,7 +2344,7 @@ const INF = {
   border: '#E5E7EB',
 } as const;
 
-function ViewPrograma({ programaId, skills, coberturaPct }: ViewProps) {
+function ViewPrograma({ programaId, skills, coberturaPct, bp }: ViewProps) {
   const [data, setData]       = useState<DeepAnalysis | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState(false);
@@ -2479,7 +2486,7 @@ function ViewPrograma({ programaId, skills, coberturaPct }: ViewProps) {
       {/* ══ FILA ①: ¿Qué se analizó? — KPIs ══ */}
       <div style={{ display: 'flex', borderBottom: `1px solid ${D.border}` }}>
         <SectionLabel n="1" q1="¿Qué se" q2="analizó?" />
-        <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 1, background: D.border }}>
+        <div style={{ flex: 1, display: 'grid', gridTemplateColumns: gc(bp, 'repeat(4, 1fr)', 'repeat(2,1fr)', '1fr'), gap: 1, background: D.border }}>
           {([
             { icon: <IconClipboardList size={20} color={D.white} />, value: uniqueAsignaturas, label: 'Asignaturas\ncitadas en el análisis' },
             { icon: <IconSchool        size={20} color={D.white} />, value: totalElementos,    label: 'Elementos\ncurriculares' },
@@ -2502,7 +2509,7 @@ function ViewPrograma({ programaId, skills, coberturaPct }: ViewProps) {
       {/* ══ FILA ②: ¿Dónde es fuerte? — Fortaleza + Mapa de capacidades ══ */}
       <div style={{ display: 'flex', borderBottom: `1px solid ${D.border}` }}>
         <SectionLabel n="2" q1="¿Dónde es" q2="fuerte?" />
-        <div style={{ flex: 1, display: 'grid', gridTemplateColumns: '220px 1fr', gap: 1, background: D.border, minHeight: 0 }}>
+        <div style={{ flex: 1, display: 'grid', gridTemplateColumns: gc(bp, '220px 1fr', '1fr', '1fr'), gap: 1, background: D.border, minHeight: 0 }}>
 
           {/* Fortaleza formativa */}
           <div style={{ background: D.card, padding: '14px 14px', borderRight: `1px solid ${D.border}` }}>
@@ -2548,7 +2555,7 @@ function ViewPrograma({ programaId, skills, coberturaPct }: ViewProps) {
             <div style={{ fontSize: 12, fontWeight: 700, color: D.ink, marginBottom: 12, textAlign: 'center' }}>
               Mapa de capacidades: ¿qué enseña el programa?
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: gc(bp, 'repeat(5, 1fr)', 'repeat(2,1fr)', '1fr'), gap: 8 }}>
               {CATS_ORDER.map((cat, ci) => {
                 const items = [...(data[cat] ?? [])].sort((a, b) => b.evidencia - a.evidencia);
                 const headerColors = ['#2563EB','#7C3AED','#059669','#D97706','#DC2626'];
@@ -2602,7 +2609,7 @@ function ViewPrograma({ programaId, skills, coberturaPct }: ViewProps) {
           {oportunidades.length === 0 ? (
             <p style={{ fontSize: 11, color: D.muted, fontStyle: 'italic', margin: 0 }}>Sin oportunidades identificadas.</p>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: `repeat(${oportunidades.length}, 1fr)`, gap: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: gc(bp, `repeat(${oportunidades.length}, 1fr)`, 'repeat(2,1fr)', '1fr'), gap: 8 }}>
               {oportunidades.map((d, i) => (
                 <div key={i} style={{ background: D.cardAlt, borderRadius: 8, padding: '10px 10px', border: `1px solid ${D.border}` }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 6 }}>
@@ -3171,7 +3178,7 @@ function BrechasScatter({ matriz, criticasSet }: { matriz: MatrizSkill[]; critic
 
 function ViewRecomendaciones({
   skills, coberturaPct, brechaPct, empCompatibles, dataPobre,
-  redesignJob, redesignDlError, onStartRedesign, onDownloadRedesign, onClearRedesign,
+  redesignJob, redesignDlError, onStartRedesign, onDownloadRedesign, onClearRedesign, bp,
 }: ViewProps) {
   const topBrechas   = [...(skills?.brechas ?? [])].sort((a, b) => (b.frecuencia_mercado ?? 0) - (a.frecuencia_mercado ?? 0));
   const brechasAlta  = skills?.brechas_criticas ?? [];
@@ -3292,7 +3299,7 @@ function ViewRecomendaciones({
                 {result.asignaturas_analizadas} asignaturas · {propuestas.length} con propuestas
                 {result.advertencia && <span style={{ fontSize: 10, color: '#92400E', background: '#FEF3C7', borderRadius: 20, padding: '2px 8px', marginLeft: 8 }}>⚠ {result.advertencia}</span>}
               </p>
-              {propuestas.map((prop, idx) => <ProposalCard key={idx} prop={prop} />)}
+              {propuestas.map((prop, idx) => <ProposalCard key={idx} prop={prop} bp={bp} />)}
               {/* Brechas sin asignatura natural — tolerates missing key (old results) */}
               {(result.brechas_sin_asignatura ?? []).length > 0 && (
                 <div style={{ border: `1px solid #FCD34D`, borderRadius: 10, padding: '12px 16px', background: '#FFFBEB', marginBottom: 16 }}>
@@ -3895,6 +3902,7 @@ export default function ObservatorioStorytelling() {
   const [redesignDlError, setRedesignDlError] = useState(false);
   const [sidebarOpen, setSidebarOpen]         = useState(false);
   const [skillsFailed, setSkillsFailed]       = useState(false);
+  const bp = useBreakpoint();
   const pollRef         = useRef<ReturnType<typeof setInterval> | null>(null);
   const redesignPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -3904,6 +3912,13 @@ export default function ObservatorioStorytelling() {
     url.searchParams.set('program', String(programaId));
     window.history.replaceState(null, '', url.toString());
   }, [programaId]);
+
+  // Close sidebar on Escape key
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') setSidebarOpen(false); };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, []);
 
   // Handler: change nivel segment — keep current program if it belongs to new nivel,
   // otherwise switch to the first program in the new nivel.
@@ -4090,7 +4105,7 @@ export default function ObservatorioStorytelling() {
   const viewProps: ViewProps = {
     summary: d, prog, meta, veredicto, coberturaPct, brechaPct, empCompatibles,
     skills, skillsMercadoDeduped, univ, totales, top_matches, skill_matches, dataPobre, programaId,
-    redesignJob, redesignDlError,
+    redesignJob, redesignDlError, bp,
     onStartRedesign: startRedesign,
     onDownloadRedesign: downloadRedesign,
     onClearRedesign: () => { setRedesignJob(null); setRedesignDlError(false); },
@@ -4112,8 +4127,9 @@ export default function ObservatorioStorytelling() {
       <button
         className="lg:hidden fixed top-4 left-4 z-50 flex items-center justify-center w-10 h-10 rounded-lg shadow-lg"
         style={{ background: '#0B1730', border: 'none', cursor: 'pointer', color: '#fff' }}
-        onClick={() => setSidebarOpen(true)}
-        aria-label="Abrir menú"
+        onClick={() => setSidebarOpen(o => !o)}
+        aria-label={sidebarOpen ? 'Cerrar menú' : 'Abrir menú'}
+        aria-expanded={sidebarOpen}
       >
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
           <line x1="3" y1="6" x2="21" y2="6" />
@@ -4210,7 +4226,7 @@ export default function ObservatorioStorytelling() {
                 onClick={() => { setActiveView(id); setSidebarOpen(false); }}
                 style={{
                   display: 'flex', alignItems: 'center', gap: 9,
-                  width: '100%', padding: '9px 10px', marginBottom: 2,
+                  width: '100%', padding: '9px 10px', marginBottom: 2, minHeight: 40,
                   background: isActive ? 'rgba(255,255,255,0.12)' : 'transparent',
                   border: 'none',
                   borderLeft: isActive ? '2px solid #6366f1' : '2px solid transparent',
