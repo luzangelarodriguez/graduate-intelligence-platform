@@ -60,6 +60,11 @@ SEMANTIC_WEIGHT: float = 0.55
 PERTINENCE_WEIGHT: float = 0.45
 PERTINENCE_THRESHOLD: float = 35.0
 
+# Blending strategy for the pertinence component sent into the final score.
+# "mean_f1_density" = average of F1(coverage, density) and density (variante C).
+# Change to "f1_only" to revert to the original behaviour.
+PERTINENCE_BLEND: str = "mean_f1_density"
+
 SCORE_HIGH: float = 48.0
 SCORE_MEDIUM: float = 40.0
 SCORE_LOW: float = 30.0
@@ -1145,7 +1150,8 @@ class MatchResult:
     bm25_score: float
     coverage_score: float
     density_score: float
-    pertinence_score: float    # F1(coverage, density)
+    pertinence_score: float    # blended pertinence used in final score
+    pertinence_f1: float       # raw F1(coverage, density) before blending; audit only
     gap_score: float           # % micro skills NOT found in job
     final_score: float         # sem×0.55 + pertinence×0.45
     relevance_label: str       # high / medium / low / no_match
@@ -1616,15 +1622,19 @@ def run_matching(
             # CAPA 2 — BM25
             bm25_norm = float(bm25_scores[j_idx]) * 100
 
-            # CAPA 3 — pertinence (skill overlap F1)
+            # CAPA 3 — pertinence (skill overlap F1 blended with density per PERTINENCE_BLEND)
             has_skills = bool(prog.skills) and bool(job.skills)
             if has_skills:
-                coverage, density, pertinence, gap_pct, common, gap = _pertinence_scores(
+                coverage, density, pertinence_f1, gap_pct, common, gap = _pertinence_scores(
                     prog.skills, job.skills
                 )
+                if PERTINENCE_BLEND == "mean_f1_density":
+                    pertinence = (pertinence_f1 + density) / 2.0
+                else:
+                    pertinence = pertinence_f1
             else:
                 # No skill data on one or both sides — pertinence=0, caps score at SEMANTIC_WEIGHT×100
-                coverage = density = pertinence = gap_pct = 0.0
+                coverage = density = pertinence_f1 = pertinence = gap_pct = 0.0
                 common: List[str] = []
                 gap: List[str] = list(prog.skills)
             # Always apply the same weighted formula: a job with no verified skills
@@ -1642,8 +1652,8 @@ def run_matching(
                 logger.info("[DEBUG] job.skills[:5]  = %s", job.skills[:5])
                 logger.info("[DEBUG] common_skills   = %s", common[:5])
                 logger.info("[DEBUG] has_skills=%s  coverage=%.1f  density=%.1f  "
-                            "pertinence=%.1f  sem=%.1f  final=%.1f",
-                            has_skills, coverage, density, pertinence, sem, final)
+                            "pertinence_f1=%.1f  pertinence=%.1f  sem=%.1f  final=%.1f",
+                            has_skills, coverage, density, pertinence_f1, pertinence, sem, final)
                 _debug_done = True
 
             label = _label(final, len(common), skills_match=has_skills, common_skills=common)
@@ -1665,6 +1675,7 @@ def run_matching(
                 coverage_score=round(coverage, 2),
                 density_score=round(density, 2),
                 pertinence_score=round(pertinence, 2),
+                pertinence_f1=round(pertinence_f1, 2),
                 gap_score=round(gap_pct, 2),
                 final_score=round(final, 2),
                 relevance_label=label,
@@ -1887,6 +1898,8 @@ def save_matches(results: List[MatchResult], run_id: int, conn) -> int:
                 "density_score": r.density_score,
                 "pertinence_score": r.pertinence_score,
                 "gap_score": r.gap_score,
+                # pertinence_f1: F1(coverage, density) before blending; audit only
+                "pertinence_f1": r.pertinence_f1,
             }
             cur.execute("""
                 INSERT INTO ml_program_job_matches (
