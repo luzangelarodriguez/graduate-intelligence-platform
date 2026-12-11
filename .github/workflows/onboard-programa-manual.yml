@@ -1,0 +1,169 @@
+name: Onboarding Programa Completo (Manual)
+
+# SOLO manual — sin schedule, push ni pull_request.
+# Lanzar desde: Actions → "Onboarding Programa Completo (Manual)" → Run workflow.
+#
+# Modos seguros:
+#   dry_run=true  (default): simula el onboarding; no escribe nada en la BD.
+#   dry_run=false           : aplica cambios con --apply CARGAR; sube backup JSON.
+#
+# Ruta esperada de microcurrículos:
+#   storage/test_microcurriculos/<Nivel>/<Programa>/
+#   Ejemplo: storage/test_microcurriculos/Pregrado/Administración de Empresas/
+
+on:
+  workflow_dispatch:
+    inputs:
+      program_name:
+        description: "Nombre exacto del programa (p. ej.: Administración de Empresas)"
+        required: true
+        type: string
+      nivel:
+        description: "Nivel académico"
+        required: true
+        default: "especializacion"
+        type: choice
+        options:
+          - pregrado
+          - especializacion
+      micro_dir:
+        description: "Ruta relativa bajo storage/test_microcurriculos/ (p. ej.: Pregrado/Administración de Empresas)"
+        required: true
+        type: string
+      domain:
+        description: "Dominio del engine (ver VALID_DOMAINS en el script)"
+        required: true
+        default: "gestion"
+        type: choice
+        options:
+          - criminologia
+          - datos
+          - education
+          - finanzas
+          - gestion
+          - marketing_commercial
+          - negocios_internacionales
+          - project_management
+          - redes
+          - seguridad
+          - software
+          - sst
+      dry_run:
+        description: "Dry-run: lee BD pero no escribe cambios (default TRUE)"
+        required: false
+        default: "true"
+        type: string
+      confirmar:
+        description: "Para apply: escribe exactamente CARGAR"
+        required: false
+        default: ""
+        type: string
+      guard_max_rows:
+        description: "Límite máximo de operaciones de escritura por paso"
+        required: false
+        default: "500"
+        type: string
+
+concurrency:
+  group: onboard-programa-${{ github.event.inputs.program_name }}
+  cancel-in-progress: false
+
+jobs:
+  onboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUNBUFFERED: "1"
+      ONBOARD_PROGRAM_NAME: ${{ github.event.inputs.program_name }}
+      ONBOARD_NIVEL: ${{ github.event.inputs.nivel }}
+      ONBOARD_MICRO_DIR: ${{ github.event.inputs.micro_dir }}
+      ONBOARD_DOMAIN: ${{ github.event.inputs.domain }}
+      ONBOARD_DRY_RUN: ${{ github.event.inputs.dry_run }}
+      ONBOARD_CONFIRMAR: ${{ github.event.inputs.confirmar }}
+      LIMPIAR_GUARD_MAX_ROWS: ${{ github.event.inputs.guard_max_rows }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Validate guard_max_rows
+        run: |
+          if ! echo "$LIMPIAR_GUARD_MAX_ROWS" | grep -qE '^[1-9][0-9]{0,3}$'; then
+            echo "ERROR: guard_max_rows must be a 1-4 digit positive integer, got: $LIMPIAR_GUARD_MAX_ROWS"
+            exit 1
+          fi
+
+      - name: Validate apply mode (require confirmar=CARGAR when dry_run=false)
+        run: |
+          if [ "$ONBOARD_DRY_RUN" = "false" ]; then
+            if [ "$ONBOARD_CONFIRMAR" != "CARGAR" ]; then
+              echo "ERROR: dry_run=false requiere confirmar='CARGAR'. Recibido: '$ONBOARD_CONFIRMAR'" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Run onboard programa completo
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+
+          ARGS=(--guard-max-rows "$LIMPIAR_GUARD_MAX_ROWS" --backup-out /tmp)
+
+          if [ "$ONBOARD_DRY_RUN" = "false" ]; then
+            ARGS+=(--apply CARGAR)
+          fi
+
+          echo "=== onboard_programa_completo config ==="
+          echo "  program_name  : $ONBOARD_PROGRAM_NAME"
+          echo "  nivel         : $ONBOARD_NIVEL"
+          echo "  micro_dir     : $ONBOARD_MICRO_DIR"
+          echo "  domain        : $ONBOARD_DOMAIN"
+          echo "  dry_run       : $ONBOARD_DRY_RUN"
+          echo "  guard_max_rows: $LIMPIAR_GUARD_MAX_ROWS"
+          echo "========================================"
+
+          python scripts/ingesta/onboard_programa_completo.py "${ARGS[@]}" \
+            2>&1 | tee /tmp/onboard_output.txt
+
+          # Verificación estricta del modo reportado por el script.
+          if [ "$ONBOARD_DRY_RUN" = "false" ]; then
+            EXPECTED_MODE="Mode: apply"
+          else
+            EXPECTED_MODE="Mode: dry-run"
+          fi
+
+          if ! grep -qF "$EXPECTED_MODE" /tmp/onboard_output.txt 2>/dev/null; then
+            echo "ERROR: modo esperado '$EXPECTED_MODE' no encontrado en la salida." >&2
+            head -30 /tmp/onboard_output.txt >&2
+            exit 1
+          fi
+          echo "Mode check OK: '$EXPECTED_MODE' confirmado."
+
+      - name: Upload output log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onboard-output-${{ github.run_id }}
+          path: /tmp/onboard_output.txt
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Upload backup JSON
+        if: ${{ always() && github.event.inputs.dry_run == 'false' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: onboard-backup-${{ github.run_id }}
+          path: /tmp/onboard_*.json
+          retention-days: 90
+          if-no-files-found: warn
