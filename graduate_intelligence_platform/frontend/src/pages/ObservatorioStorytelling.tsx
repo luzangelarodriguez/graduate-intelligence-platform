@@ -132,6 +132,16 @@ interface RediseniJob {
 // especializacion: everything else (1–26, 108)
 export type NivelPrograma = 'pregrado' | 'especializacion';
 
+export type ProgramEntry = {
+  id: number;
+  nivel: NivelPrograma;
+  label: string;
+  nombre: string;
+  creditos: number | null;
+  duracion: string | null;
+  periodicidad: string | null;
+};
+
 export const PROGRAMS = [
   { id: 13,  nivel: 'especializacion' as NivelPrograma, label: 'Visual Analytics & Big Data',    nombre: 'Especialización en Visual Analytics y Big Data', creditos: 30, duracion: '2', periodicidad: 'Semestral' },
   { id: 11,  nivel: 'especializacion' as NivelPrograma, label: 'Inteligencia Artificial',        nombre: 'Especialización en Inteligencia Artificial',     creditos: 30, duracion: '2', periodicidad: 'Semestral' },
@@ -646,7 +656,7 @@ function MetricCard({ label, value, badge, color = C.navy, sub }: {
 interface ViewProps {
   summary: Summary;
   prog: Programa;
-  meta: typeof PROGRAMS[0];
+  meta: ProgramEntry;
   veredicto: VeredictoOutput | null;
   coberturaPct: number;
   brechaPct: number;
@@ -3871,6 +3881,28 @@ function ViewContexto({ meta, programaId, coberturaPct, skills }: ViewProps) {
 
 // ─── Main page ────────────────────────────────────────────────────────────────
 export default function ObservatorioStorytelling() {
+  // Dynamic program list — loaded from API, falls back silently to static PROGRAMS.
+  const [dynamicPrograms, setDynamicPrograms] = useState<ProgramEntry[]>(PROGRAMS);
+
+  useEffect(() => {
+    if (!API) return;
+    fetch(`${API}/api/programs/catalog`)
+      .then(r => r.ok ? r.json() : Promise.reject(r))
+      .then((data: Array<{ id: number; label: string; nombre: string; nivel: string; creditos: number | null; duracion: string | null; periodicidad: string | null }>) => {
+        const mapped = data.map(p => ({
+          id:          p.id,
+          nivel:       (p.nivel === 'pregrado' ? 'pregrado' : 'especializacion') as NivelPrograma,
+          label:       p.label,
+          nombre:      p.nombre,
+          creditos:    p.creditos,
+          duracion:    p.duracion,
+          periodicidad: p.periodicidad,
+        }));
+        if (mapped.length > 0) setDynamicPrograms(mapped);
+      })
+      .catch(() => { /* silently keep static PROGRAMS */ });
+  }, []);
+
   // Initialise from ?program= URL param; fall back to 13 (first especialización).
   const initId = (() => {
     const raw = new URLSearchParams(window.location.search).get('program');
@@ -3909,14 +3941,14 @@ export default function ObservatorioStorytelling() {
   // otherwise switch to the first program in the new nivel.
   function handleNivelChange(newNivel: NivelPrograma) {
     setNivel(newNivel);
-    const currentStillValid = PROGRAMS.find(p => p.id === programaId)?.nivel === newNivel;
+    const currentStillValid = dynamicPrograms.find(p => p.id === programaId)?.nivel === newNivel;
     if (!currentStillValid) {
       setProgramaId(firstProgramOfNivel(newNivel));
     }
   }
 
   // Filtered program list for the current nivel
-  const programasDelNivel = PROGRAMS.filter(p => p.nivel === nivel);
+  const programasDelNivel = dynamicPrograms.filter(p => p.nivel === nivel);
 
   // Fetch summary
   useEffect(() => {
@@ -4050,7 +4082,7 @@ export default function ObservatorioStorytelling() {
   const d = summary!;
   const { totales, programas, top_matches, skill_matches } = d;
   const prog  = programas.find(p => p.id === programaId) ?? programas[0];
-  const meta  = PROGRAMS.find(p => p.id === programaId) ?? PROGRAMS[0];
+  const meta  = dynamicPrograms.find(p => p.id === programaId) ?? dynamicPrograms[0];
   const coberturaPct   = skills?.cobertura_pct ?? 0;
   const brechaPct      = skills ? 100 - coberturaPct : 0;
   // Use the backend-aggregated count over ALL matches (not the truncated top-30 sample).
