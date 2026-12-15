@@ -227,6 +227,56 @@ describe('mergeCatalog', () => {
     expect(firstProgramOfNivel('pregrado', merged)).toBeDefined();
   });
 
+  it('known pregrado ID keeps pregrado nivel even when API returns especializacion (bug fix)', () => {
+    // This is the production bug: migration 038 not yet applied means the API fallback
+    // returns 'especializacion' for ALL rows.  mergeCatalog must NOT adopt that.
+    const pregradoId = 150; // known pregrado in PROGRAMS
+    const apiRowsWithWrongNivel = [
+      {
+        id: pregradoId,
+        label: 'whatever from API',
+        nombre: 'whatever from API',
+        nivel: 'especializacion' as const, // API fallback returns wrong nivel
+        creditos: null,
+        duracion: null,
+        periodicidad: null,
+      },
+    ];
+    const merged = mergeCatalog(apiRowsWithWrongNivel);
+    const found = merged.find(p => p.id === pregradoId);
+    expect(found).toBeDefined();
+    // Static PROGRAMS is authoritative: nivel must be 'pregrado', not the API's 'especializacion'
+    expect(found!.nivel).toBe('pregrado');
+    // nivelForId using the merged list must also return 'pregrado'
+    expect(nivelForId(pregradoId, merged)).toBe('pregrado');
+    // program 150 must appear in the pregrado-filtered list
+    const pregradoList = merged.filter(p => p.nivel === 'pregrado');
+    expect(pregradoList.some(p => p.id === pregradoId)).toBe(true);
+  });
+
+  it('deep link ?program=150 opens pregrado segment even when API returns wrong nivel', () => {
+    // Simulate component init: nivelForId before catalog load uses static PROGRAMS
+    expect(nivelForId(150)).toBe('pregrado');
+    // After catalog loads with wrong nivel from API: merged list still has 'pregrado'
+    const apiRows = PROGRAMS.map(p => ({
+      ...p,
+      nivel: 'especializacion' as const, // all wrong
+    }));
+    const merged = mergeCatalog(apiRows);
+    // Known IDs keep their static nivel
+    expect(merged.find(p => p.id === 150)!.nivel).toBe('pregrado');
+    expect(merged.find(p => p.id === 13)!.nivel).toBe('especializacion');
+  });
+
+  it('deep link ?program=13 opens especializacion segment', () => {
+    // Program 13 is in PROGRAMS as especializacion
+    expect(nivelForId(13)).toBe('especializacion');
+    const merged = mergeCatalog([]);
+    expect(nivelForId(13, merged)).toBe('especializacion');
+    const espList = merged.filter(p => p.nivel === 'especializacion');
+    expect(espList.some(p => p.id === 13)).toBe(true);
+  });
+
   it('deep link with API-only ID resolves using merged list', () => {
     // Simulate: ?program=9006 arrives; program exists only in API
     const apiOnlyId = 9006;

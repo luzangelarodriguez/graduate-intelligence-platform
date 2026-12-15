@@ -171,8 +171,10 @@ export function firstProgramOfNivel(nivel: NivelPrograma, programs: ProgramEntry
 }
 
 /** Merge API catalog with the static PROGRAMS constant.
- * - For IDs already in PROGRAMS: keep label, creditos, duracion, periodicidad from the
- *   static constant; only adopt nivel from the API if the API provides a valid value.
+ * - For IDs already in PROGRAMS: keep ALL curated static fields (label, nivel, creditos,
+ *   duracion, periodicidad). The static PROGRAMS is authoritative; the API fallback returns
+ *   'especializacion' for all rows when migration 038 is pending, which must not overwrite
+ *   correct 'pregrado' values stored in the constant.
  * - For new IDs (only in API): clean "Pregrado en "/"Especialización en " prefixes from
  *   the name to produce a compact label; leave creditos/duracion/periodicidad as null.
  * - PROGRAMS entries absent from the API are always included as-is.
@@ -188,12 +190,11 @@ export function mergeCatalog(
   for (const p of apiRows) {
     const existing = staticMap.get(p.id);
     if (existing) {
-      // Known ID: preserve all curated static fields; adopt nivel from API if valid.
-      const apiNivel: NivelPrograma | undefined =
-        p.nivel === 'pregrado' || p.nivel === 'especializacion'
-          ? (p.nivel as NivelPrograma)
-          : undefined;
-      merged.push({ ...existing, nivel: apiNivel ?? existing.nivel });
+      // Known ID: keep ALL curated static fields including nivel.
+      // The static PROGRAMS constant is authoritative for pregrado/especializacion on known IDs.
+      // The API fallback returns 'especializacion' for all rows when migration 038 is pending,
+      // which would silently overwrite the correct 'pregrado' values.
+      merged.push({ ...existing });
     } else {
       // New ID from API: clean common prefixes to build a short label.
       const cleanLabel = (p.nombre || p.label || '')
