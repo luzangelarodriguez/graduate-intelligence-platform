@@ -9,7 +9,7 @@ name: Migrar BD (manual)
 #
 # Mecanismo de migraciones en producción: NO hay aplicación automática al
 # arrancar la API. Las migraciones deben ejecutarse manualmente con este
-# workflow (o con apply_railway_migrations.py en local).
+# workflow (o con scripts/ingesta/aplicar_migracion.py en local).
 
 on:
   workflow_dispatch:
@@ -55,29 +55,34 @@ jobs:
           fi
           echo "Secreto OK"
 
-      - name: Determinar modo
-        id: modo
-        run: |
-          if [ "${{ github.event.inputs.confirmar }}" = "CARGAR" ]; then
-            echo "apply=true" >> "$GITHUB_OUTPUT"
-            echo "dry_run_flag=" >> "$GITHUB_OUTPUT"
-            echo "MODO: APPLY (confirmar=CARGAR)"
-          else
-            echo "apply=false" >> "$GITHUB_OUTPUT"
-            echo "dry_run_flag=--dry-run" >> "$GITHUB_OUTPUT"
-            echo "MODO: DRY-RUN (confirmar != CARGAR)"
-          fi
-
       - name: Ejecutar migración 038 (dry-run o apply)
+        id: migracion
         env:
           RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+          INPUT_CONFIRMAR: ${{ github.event.inputs.confirmar }}
         run: |
-          python apply_railway_migrations.py \
-            database/migrations/038_especializaciones_nivel_tipo.sql \
-            ${{ steps.modo.outputs.dry_run_flag }}
+          if [ "$INPUT_CONFIRMAR" = "CARGAR" ]; then
+            echo "MODO: APPLY (confirmar=CARGAR)"
+            python scripts/ingesta/aplicar_migracion.py \
+              database/migrations/038_especializaciones_nivel_tipo.sql \
+              --apply CARGAR | tee /tmp/migracion_output.txt
+          else
+            echo "MODO: DRY-RUN (confirmar != CARGAR)"
+            python scripts/ingesta/aplicar_migracion.py \
+              database/migrations/038_especializaciones_nivel_tipo.sql \
+              | tee /tmp/migracion_output.txt
+          fi
+
+      - name: Verificar salida del script
+        run: |
+          if ! grep -q "Mode:" /tmp/migracion_output.txt; then
+            echo "ERROR: La salida del script no contiene 'Mode:' — el script no se ejecutó correctamente"
+            exit 1
+          fi
+          echo "OK: salida del script contiene 'Mode:'"
 
       - name: Verificar columna nivel_tipo (solo en apply)
-        if: steps.modo.outputs.apply == 'true'
+        if: ${{ github.event.inputs.confirmar == 'CARGAR' }}
         env:
           RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
         run: |
@@ -87,7 +92,15 @@ jobs:
           import psycopg2
 
           params = get_connection_parameters()
-          conn = psycopg2.connect(**params)
+          conn = psycopg2.connect(
+              host=params["host"],
+              port=params["port"],
+              dbname=params["database"],
+              user=params["user"],
+              password=params["password"],
+              sslmode=params.get("sslmode", "prefer"),
+              connect_timeout=int(params.get("connect_timeout", 10)),
+          )
           conn.set_session(readonly=True)
           with conn.cursor() as cur:
               cur.execute("""
@@ -106,8 +119,10 @@ jobs:
           EOF
 
       - name: Resumen
+        env:
+          INPUT_CONFIRMAR: ${{ github.event.inputs.confirmar }}
         run: |
-          if [ "${{ steps.modo.outputs.apply }}" = "true" ]; then
+          if [ "$INPUT_CONFIRMAR" = "CARGAR" ]; then
             echo "Migración 038 aplicada. Columna nivel_tipo verificada en especializaciones."
           else
             echo "DRY-RUN completado. Para aplicar, ejecuta con confirmar=CARGAR."
