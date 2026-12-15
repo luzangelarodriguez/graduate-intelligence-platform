@@ -18,6 +18,7 @@ if str(ROOT) not in sys.path:
 from scripts.ingesta.onboard_programa_completo import (
     STORAGE_BASE,
     VALID_DOMAINS,
+    _connect,
     _ensure_storage_dir,
     _get_nivel_for_tipo,
     _has_nombre_unique_constraint,
@@ -380,3 +381,89 @@ class TestEnsureStorageDir:
         assert result1 is False
         assert result2 is True
         assert d.exists()
+
+
+# ---------------------------------------------------------------------------
+# _connect — only allowed kwargs reach psycopg2.connect
+# ---------------------------------------------------------------------------
+
+class TestConnect:
+    def test_connect_filters_extra_keys(self):
+        """get_connection_parameters may return extra keys (e.g. 'mode').
+        _connect must only pass the allowed set to psycopg2.connect.
+        """
+        allowed_keys = {"host", "port", "dbname", "user", "password", "sslmode",
+                        "connect_timeout", "cursor_factory"}
+
+        fake_params = {
+            "host": "localhost",
+            "port": 5432,
+            "database": "testdb",   # note: renamed to dbname in the call
+            "user": "testuser",
+            "password": "secret",
+            "sslmode": "require",
+            "connect_timeout": 10,
+            "mode": "some_extra_key",  # extra key that psycopg2 rejects
+        }
+
+        with patch(
+            "scripts.ingesta.onboard_programa_completo.get_connection_parameters",
+            return_value=fake_params,
+        ), patch(
+            "scripts.ingesta.onboard_programa_completo.psycopg2.connect"
+        ) as mock_connect, patch(
+            "scripts.ingesta.onboard_programa_completo.os.environ",
+            {"RAILWAY_DATABASE_URL": "postgres://x:y@host/db"},
+        ):
+            mock_conn = MagicMock()
+            mock_connect.return_value = mock_conn
+
+            _connect(readonly=True)
+
+            assert mock_connect.called
+            _, kwargs = mock_connect.call_args
+            # No extra keys beyond the allowed set
+            unexpected = set(kwargs.keys()) - allowed_keys
+            assert not unexpected, f"Unexpected kwargs passed to psycopg2.connect: {unexpected}"
+            # 'mode' must not be present
+            assert "mode" not in kwargs
+            # set_session called once with readonly=True
+            mock_conn.set_session.assert_called_once_with(readonly=True)
+
+    def test_connect_dry_run_sets_readonly_true(self):
+        fake_params = {
+            "host": "h", "port": 5432, "database": "db",
+            "user": "u", "password": "p",
+        }
+        with patch(
+            "scripts.ingesta.onboard_programa_completo.get_connection_parameters",
+            return_value=fake_params,
+        ), patch(
+            "scripts.ingesta.onboard_programa_completo.psycopg2.connect"
+        ) as mock_connect, patch(
+            "scripts.ingesta.onboard_programa_completo.os.environ",
+            {"RAILWAY_DATABASE_URL": "postgres://x:y@host/db"},
+        ):
+            mock_conn = MagicMock()
+            mock_connect.return_value = mock_conn
+            _connect(readonly=True)
+            mock_conn.set_session.assert_called_once_with(readonly=True)
+
+    def test_connect_apply_sets_readonly_false(self):
+        fake_params = {
+            "host": "h", "port": 5432, "database": "db",
+            "user": "u", "password": "p",
+        }
+        with patch(
+            "scripts.ingesta.onboard_programa_completo.get_connection_parameters",
+            return_value=fake_params,
+        ), patch(
+            "scripts.ingesta.onboard_programa_completo.psycopg2.connect"
+        ) as mock_connect, patch(
+            "scripts.ingesta.onboard_programa_completo.os.environ",
+            {"RAILWAY_DATABASE_URL": "postgres://x:y@host/db"},
+        ):
+            mock_conn = MagicMock()
+            mock_connect.return_value = mock_conn
+            _connect(readonly=False)
+            mock_conn.set_session.assert_called_once_with(readonly=False)
