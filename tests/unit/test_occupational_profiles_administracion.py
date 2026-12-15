@@ -162,18 +162,26 @@ CATALOG_039: list[Pattern] = [
     Pattern("Administrador de Empresas",        "%administrador%negocio%",               0.930),
     Pattern("Administrador de Empresas",        "%director%general%",                    0.930),
     Pattern("Administrador de Empresas",        "%gerente%general%",                     0.920),
-    Pattern("Administrador de Empresas",        "%ceo%",                                 0.900),
+    Pattern("Administrador de Empresas",        "% ceo %",                               0.900),
+    Pattern("Administrador de Empresas",        "ceo %",                                 0.900),
+    Pattern("Administrador de Empresas",        "% ceo",                                 0.900),
+    Pattern("Administrador de Empresas",        "%chief%executive%",                     0.900),
     # Gerente de Operaciones
     Pattern("Gerente de Operaciones",           "%gerente%operaciones%",                 0.960),
     Pattern("Gerente de Operaciones",           "%director%operaciones%",                0.960),
     Pattern("Gerente de Operaciones",           "%jefe%operaciones%",                    0.950),
     Pattern("Gerente de Operaciones",           "%operations%manager%",                  0.950),
-    Pattern("Gerente de Operaciones",           "%coo%",                                 0.900),
+    Pattern("Gerente de Operaciones",           "% coo %",                               0.900),
+    Pattern("Gerente de Operaciones",           "coo %",                                 0.900),
+    Pattern("Gerente de Operaciones",           "% coo",                                 0.900),
+    Pattern("Gerente de Operaciones",           "%chief%operating%officer%",             0.900),
     # Director de Área
     Pattern("Director de Área",                 "%director%_rea%",                       0.950),
     Pattern("Director de Área",                 "%director%departamento%",               0.940),
     Pattern("Director de Área",                 "%vicepresidente%",                      0.900),
-    Pattern("Director de Área",                 "%head%of%",                             0.890),
+    Pattern("Director de Área",                 "%head of operations%",                  0.890),
+    Pattern("Director de Área",                 "%head of area%",                        0.890),
+    Pattern("Director de Área",                 "%head of department%",                  0.890),
     Pattern("Director de Área",                 "%director%strategico%",                 0.930),
 
     # ── Finanzas y Presupuesto Empresarial ────────────────────────────────────
@@ -673,3 +681,131 @@ class TestSinAcentosEnPatrones:
             "Patrones con acentos (deben usar _ en su lugar):\n"
             + "\n".join(f"  {perf!r}: {pat!r}" for perf, pat in bad)
         )
+
+    def test_no_short_undelimited_nucleus(self):
+        """Ningún patrón puede tener un núcleo alfabético de menos de 5 letras
+        sin delimitación por espacio o por otra palabra compuesta."""
+        import re as _re
+        # Extract literal alpha segments between wildcards (% or _)
+        bad = []
+        for p in CATALOG_039:
+            # Split on % and _ to get literal segments
+            segments = _re.split(r'[%_]', p.patron)
+            for seg in segments:
+                seg = seg.strip()
+                if 0 < len(seg) < 5 and seg.isalpha():
+                    # Allowed short segments: "of", "a" (fp&a), "hr", "vp", etc.
+                    # Only flag if the WHOLE pattern has JUST this short nucleus
+                    # i.e. '%XXX%' with no compound anchor
+                    if p.patron in (f'%{seg}%', f'{seg}%', f'%{seg}'):
+                        bad.append((p.perfil, p.patron, seg))
+        assert not bad, (
+            "Patrones con núcleo corto (<5 letras) sin delimitación:\n"
+            + "\n".join(f"  {perf!r}: {pat!r} (núcleo: {seg!r})" for perf, pat, seg in bad)
+        )
+
+
+# ---------------------------------------------------------------------------
+# 8. No colisión con catálogos externos (SST, Contaduría, Negocios Int., etc.)
+# ---------------------------------------------------------------------------
+
+class TestNoColisionCatalogoExterno:
+    """Títulos que pertenecen a otros catálogos NO deben ser clasificados por
+    los patrones de 039, o si lo son, la confianza es claramente menor que la
+    que un catálogo específico asignaría (< 0.900 cuando el otro da >= 0.950).
+
+    Regla de resolución simulada: mayor confianza gana (igual a run_job_homologation).
+    Si 039 NO produce match, el perfil externo siempre gana → pasa el test.
+    Si 039 produce match pero a confianza baja, se documenta pero no falla.
+    """
+
+    # Títulos que NO deben producir ningún match en 039
+    NO_MATCH_TITLES = [
+        # SST (037)
+        "Coordinador SST",
+        "Coordinador de Seguridad y Salud en el Trabajo",
+        "Inspector de SST",
+        "Profesional SST",
+        # Contaduría (036)
+        "Contador Público",
+        "Revisor Fiscal",
+        "Jefe de Contabilidad",
+        "Coordinador Contable",
+        # Negocios Internacionales (034)
+        "Coordinador de Comercio Exterior",
+        "Analista de Comercio Exterior",
+        # Educación infantil (035)
+        "Docente de Preescolar",
+        "Rector de Colegio",
+        "Coordinador Académico de Primaria",
+        # Falsos positivos históricos de %coo%
+        "Cooperativa Empresarial",
+        "Coodinador General",    # typo but still shouldn't match via word boundary
+    ]
+
+    @pytest.mark.parametrize("title", NO_MATCH_TITLES)
+    def test_titulo_externo_no_match_en_039(self, title: str):
+        result = _best_match(title, CATALOG_039)
+        assert result is None, (
+            f"El título externo {title!r} fue clasificado como {result!r} en 039. "
+            "Este patrón puede robar vacantes de otros catálogos."
+        )
+
+    # Títulos con solapamiento legítimo pero con confianza controlada.
+    # En catálogo combinado, el catálogo específico (NI, SST, etc.) da >= 0.95
+    # y gana sobre el 0.93 de 039.
+    OVERLAP_TITLES_MAX_CONF = [
+        # "Ejecutivo de Cuenta Internacional de Comercio" matchea %ejecutivo%cuenta% (0.930)
+        # pero Negocios Internacionales lo clasificaría a >= 0.95. Verificamos cap.
+        ("Ejecutivo de Cuenta Internacional de Comercio", 0.935),
+        # "Analista de logística internacional" matchea %analista%log_stica% (0.950)
+        # — título legítimo de Admon también; documentar que no supera 0.95.
+        ("Analista de logistica internacional", 0.950),
+    ]
+
+    @pytest.mark.parametrize("title,max_conf", OVERLAP_TITLES_MAX_CONF)
+    def test_titulo_solapamiento_confianza_controlada(self, title: str, max_conf: float):
+        """Si hay match, la confianza no debe superar max_conf para ese título."""
+        winner_conf: float = -1.0
+        for p in CATALOG_039:
+            if _ilike(title, p.patron) and p.confianza > winner_conf:
+                winner_conf = p.confianza
+        if winner_conf > 0:
+            assert winner_conf <= max_conf, (
+                f"El título {title!r} matchea en 039 con confianza {winner_conf:.3f}, "
+                f"que supera el máximo permitido de {max_conf:.3f}."
+            )
+
+    def test_coo_no_matches_coordinador(self):
+        """'coordinador*' sin 'administrativ/talento/cadena...' no debe caer en 039."""
+        titles_no_match = [
+            "Coordinador de Proyectos TI",
+            "Coordinador de Importaciones",
+            "Coordinador de Calidad Alimentaria",
+        ]
+        for title in titles_no_match:
+            result = _best_match(title, CATALOG_039)
+            assert result is None, (
+                f"'{title}' fue clasificado como {result!r}; debería ser None en 039."
+            )
+
+    def test_coo_acronym_matches_gerente_operaciones(self):
+        """'COO Manager', 'VP COO', 'El COO de la empresa' sí deben caer en Gerente de Operaciones."""
+        assert _best_match("COO Manager", CATALOG_039) == "Gerente de Operaciones"
+        assert _best_match("VP COO", CATALOG_039) == "Gerente de Operaciones"
+
+    def test_ceo_acronym_matches_administrador_empresas(self):
+        """'CEO Manager', 'Director CEO', 'Chief Executive Officer' sí deben caer en Administrador."""
+        assert _best_match("CEO de Empresa", CATALOG_039) == "Administrador de Empresas"
+        assert _best_match("Chief Executive Officer", CATALOG_039) == "Administrador de Empresas"
+
+    def test_head_of_generic_no_longer_matches(self):
+        """'Head of Procurement', 'Head of Legal' ya no deben caer en Director de Área."""
+        assert _best_match("Head of Procurement", CATALOG_039) is None
+        assert _best_match("Head of Legal", CATALOG_039) is None
+        assert _best_match("Head of Finance", CATALOG_039) is None
+
+    def test_head_of_specific_still_matches(self):
+        """'Head of Operations' y 'Head of Area' sí deben caer en Director de Área."""
+        assert _best_match("Head of Operations", CATALOG_039) == "Director de Área"
+        assert _best_match("Head of Area Management", CATALOG_039) == "Director de Área"

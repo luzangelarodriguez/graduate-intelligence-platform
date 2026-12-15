@@ -457,7 +457,22 @@ FROM public.occupational_profiles WHERE nombre = 'Administrador de Empresas'
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%ceo%', 0.900
+SELECT id, '% ceo %', 0.900
+FROM public.occupational_profiles WHERE nombre = 'Administrador de Empresas'
+ON CONFLICT (patron) DO NOTHING;
+
+INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
+SELECT id, 'ceo %', 0.900
+FROM public.occupational_profiles WHERE nombre = 'Administrador de Empresas'
+ON CONFLICT (patron) DO NOTHING;
+
+INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
+SELECT id, '% ceo', 0.900
+FROM public.occupational_profiles WHERE nombre = 'Administrador de Empresas'
+ON CONFLICT (patron) DO NOTHING;
+
+INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
+SELECT id, '%chief%executive%', 0.900
 FROM public.occupational_profiles WHERE nombre = 'Administrador de Empresas'
 ON CONFLICT (patron) DO NOTHING;
 
@@ -483,7 +498,22 @@ FROM public.occupational_profiles WHERE nombre = 'Gerente de Operaciones'
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%coo%', 0.900
+SELECT id, '% coo %', 0.900
+FROM public.occupational_profiles WHERE nombre = 'Gerente de Operaciones'
+ON CONFLICT (patron) DO NOTHING;
+
+INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
+SELECT id, 'coo %', 0.900
+FROM public.occupational_profiles WHERE nombre = 'Gerente de Operaciones'
+ON CONFLICT (patron) DO NOTHING;
+
+INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
+SELECT id, '% coo', 0.900
+FROM public.occupational_profiles WHERE nombre = 'Gerente de Operaciones'
+ON CONFLICT (patron) DO NOTHING;
+
+INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
+SELECT id, '%chief%operating%officer%', 0.900
 FROM public.occupational_profiles WHERE nombre = 'Gerente de Operaciones'
 ON CONFLICT (patron) DO NOTHING;
 
@@ -504,7 +534,17 @@ FROM public.occupational_profiles WHERE nombre = 'Director de Área'
 ON CONFLICT (patron) DO NOTHING;
 
 INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
-SELECT id, '%head%of%', 0.890
+SELECT id, '%head of operations%', 0.890
+FROM public.occupational_profiles WHERE nombre = 'Director de Área'
+ON CONFLICT (patron) DO NOTHING;
+
+INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
+SELECT id, '%head of area%', 0.890
+FROM public.occupational_profiles WHERE nombre = 'Director de Área'
+ON CONFLICT (patron) DO NOTHING;
+
+INSERT INTO public.job_profile_mappings (perfil_id, patron, confianza)
+SELECT id, '%head of department%', 0.890
 FROM public.occupational_profiles WHERE nombre = 'Director de Área'
 ON CONFLICT (patron) DO NOTHING;
 
