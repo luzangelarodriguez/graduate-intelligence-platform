@@ -751,29 +751,57 @@ def related_universities(program_id: int) -> dict[str, Any]:
 @app.get("/api/programs/catalog", tags=["programs"])
 def get_programs_catalog() -> list[dict[str, Any]]:
     """Catálogo de programas con datos: id, label, nombre, nivel, creditos, duracion, periodicidad.
-    Usado por el Observatorio para cargar la lista dinámica sin hardcodear ids."""
+    Usado por el Observatorio para cargar la lista dinámica sin hardcodear ids.
+    Degrada silenciosamente si la columna nivel_tipo no existe (migración 038 pendiente):
+    devuelve nivel='especializacion' como valor por defecto en ese caso."""
     try:
         from api.database import fetch_all
 
-        rows = fetch_all(
-            """
-            SELECT
-                e.id,
-                e.nombre AS label,
-                e.nombre,
-                e.nivel_tipo AS nivel,
-                NULL::integer   AS creditos,
-                NULL::text      AS duracion,
-                NULL::text      AS periodicidad
+        _BASE_WHERE = """
             FROM especializaciones e
             WHERE EXISTS (
                 SELECT 1 FROM ml_program_job_matches m WHERE m.especializacion_id = e.id
             ) OR EXISTS (
                 SELECT 1 FROM microcurriculos mc WHERE mc.especializacion_id = e.id
             )
-            ORDER BY e.nivel_tipo, e.nombre
-            """,
-        )
+        """
+        try:
+            rows = fetch_all(
+                f"""
+                SELECT
+                    e.id,
+                    e.nombre AS label,
+                    e.nombre,
+                    COALESCE(e.nivel_tipo, 'especializacion') AS nivel,
+                    NULL::integer   AS creditos,
+                    NULL::text      AS duracion,
+                    NULL::text      AS periodicidad
+                {_BASE_WHERE}
+                ORDER BY e.nivel_tipo NULLS LAST, e.nombre
+                """,
+            )
+        except Exception as col_exc:
+            # Graceful degradation: nivel_tipo column may not exist yet (migration 038 pending).
+            # Return 'especializacion' as default so the endpoint never returns 500.
+            logger.warning(
+                "get_programs_catalog: nivel_tipo not available (migration 038 pending), "
+                "falling back to 'especializacion': %s",
+                col_exc,
+            )
+            rows = fetch_all(
+                f"""
+                SELECT
+                    e.id,
+                    e.nombre AS label,
+                    e.nombre,
+                    'especializacion'::text AS nivel,
+                    NULL::integer   AS creditos,
+                    NULL::text      AS duracion,
+                    NULL::text      AS periodicidad
+                {_BASE_WHERE}
+                ORDER BY e.nombre
+                """,
+            )
         return [dict(r) for r in rows]
     except Exception as exc:
         logger.error("get_programs_catalog error: %s", exc)
