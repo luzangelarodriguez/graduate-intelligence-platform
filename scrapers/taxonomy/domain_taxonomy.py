@@ -286,13 +286,12 @@ DOMAIN_DEFINITIONS: tuple[DomainDefinition, ...] = (
     DomainDefinition(
         "administracion",
         "Administracion de empresas",
-        "Administracion, gestion empresarial, operaciones, talento humano, planeacion estrategica y emprendimiento.",
+        "Administracion, gestion empresarial, operaciones, planeacion estrategica y emprendimiento.",
         (
             "administracion de empresas",
             "gestion empresarial",
             "administracion",
             "planeacion estrategica",
-            "talento humano",
             "gestion de procesos",
             "gerencia de operaciones",
             "emprendimiento",

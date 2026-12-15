@@ -84,7 +84,7 @@ def test_administracion_domain_terms_include_key_words():
     from scrapers.taxonomy.domain_taxonomy import DOMAIN_BY_CODE
     domain = DOMAIN_BY_CODE["administracion"]
     terms_joined = " ".join(domain.terms)
-    for kw in ("administracion", "talento humano", "planeacion"):
+    for kw in ("administracion", "gestion comercial", "planeacion"):
         assert kw in terms_joined, f"Term {kw!r} missing from administracion domain terms"
 
 
