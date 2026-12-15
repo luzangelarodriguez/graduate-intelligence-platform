@@ -140,3 +140,58 @@ def test_catalog_fallback_response_shape() -> None:
         assert {"id", "label", "nombre", "nivel", "creditos", "duracion", "periodicidad"}.issubset(
             item.keys()
         ), f"Missing keys in degraded response: {item}"
+
+
+# ---------------------------------------------------------------------------
+# Static DDL check: columns used in the catalog query must exist in migrations
+# ---------------------------------------------------------------------------
+
+def test_catalog_sql_uses_correct_microcurriculos_column() -> None:
+    """The catalog query must use microcurriculos.specialization_id (not especializacion_id).
+
+    microcurriculos.specialization_id is defined in migration 009.
+    ml_program_job_matches.especializacion_id is defined in migration 005/031.
+    This test reads both sources to prevent the bug from regressing silently.
+    """
+    import re
+    from pathlib import Path
+
+    repo_root = Path(__file__).parent.parent.parent
+
+    # 1. Verify microcurriculos has 'specialization_id' in the DDL
+    mig_009 = repo_root / "database" / "migrations" / "009_microcurriculum_program_context.sql"
+    assert mig_009.exists(), f"Migration 009 not found at {mig_009}"
+    ddl_009 = mig_009.read_text()
+    assert "specialization_id" in ddl_009, (
+        "microcurriculos should have 'specialization_id' per migration 009"
+    )
+    assert "ADD COLUMN IF NOT EXISTS specialization_id" in ddl_009 or "specialization_id" in ddl_009
+
+    # 2. Verify ml_program_job_matches has 'especializacion_id' (not specialization_id)
+    mig_031 = repo_root / "database" / "migrations" / "031_stable_match_dedup_key.sql"
+    assert mig_031.exists(), f"Migration 031 not found at {mig_031}"
+    ddl_031 = mig_031.read_text()
+    assert "especializacion_id" in ddl_031, (
+        "ml_program_job_matches should use 'especializacion_id' per migration 031"
+    )
+
+    # 3. The catalog endpoint source must NOT reference mc.especializacion_id
+    api_main = repo_root / "api" / "main.py"
+    source = api_main.read_text()
+    # Find the get_programs_catalog function body
+    fn_start = source.find("def get_programs_catalog()")
+    fn_end = source.find("\n@app.", fn_start + 1)
+    catalog_body = source[fn_start:fn_end]
+
+    assert "mc.especializacion_id" not in catalog_body, (
+        "get_programs_catalog uses mc.especializacion_id but the column is 'specialization_id'.\n"
+        "This causes a ProgrammingError in production."
+    )
+    assert "mc.specialization_id" in catalog_body, (
+        "get_programs_catalog must reference mc.specialization_id (the real column name)"
+    )
+
+    # 4. ml_program_job_matches join must still use m.especializacion_id (correct)
+    assert "m.especializacion_id" in catalog_body, (
+        "get_programs_catalog must still use m.especializacion_id for ml_program_job_matches"
+    )
