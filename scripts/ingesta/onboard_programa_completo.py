@@ -138,21 +138,23 @@ def validate_inputs(env: dict[str, str]) -> dict[str, Any]:
 # DB connection
 # ---------------------------------------------------------------------------
 
-def _connect(readonly: bool = True):
+def _connect(readonly: bool = True, dict_cursor: bool = True):
     if "RAILWAY_DATABASE_URL" not in os.environ and "DATABASE_URL" not in os.environ:
         db_url = getpass.getpass("DATABASE_URL (Railway postgres://...): ").strip()
         os.environ["DATABASE_URL"] = db_url
     params = get_connection_parameters()
-    conn = psycopg2.connect(
-        host=params["host"],
-        port=params["port"],
-        dbname=params["database"],
-        user=params["user"],
-        password=params["password"],
-        sslmode=params.get("sslmode", "prefer"),
-        connect_timeout=int(params.get("connect_timeout", 10)),
-        cursor_factory=RealDictCursor,
-    )
+    kwargs: dict = {
+        "host": params["host"],
+        "port": params["port"],
+        "dbname": params["database"],
+        "user": params["user"],
+        "password": params["password"],
+        "sslmode": params.get("sslmode", "prefer"),
+        "connect_timeout": int(params.get("connect_timeout", 10)),
+    }
+    if dict_cursor:
+        kwargs["cursor_factory"] = RealDictCursor
+    conn = psycopg2.connect(**kwargs)
     conn.set_session(readonly=readonly)
     return conn
 
@@ -338,7 +340,8 @@ def load_microcurriculos_for_path(
         return {"records": records, "inserted": 0, "skipped": 0}
 
     # apply: insert each record using the existing helper (no insert_skills)
-    conn = _connect(readonly=False)
+    # dict_cursor=False: load_microcurriculos.py functions read rows by position (r[0])
+    conn = _connect(readonly=False, dict_cursor=False)
     try:
         existing_hashes = lm.fetch_existing_hashes(conn)
 
@@ -349,7 +352,7 @@ def load_microcurriculos_for_path(
                 (program_id,),
             )
             row = cur.fetchone()
-            pre_count = (row["count"] if row else 0) if isinstance(row, dict) else (row[0] if row else 0)
+            pre_count = row[0] if row else 0
 
         to_insert = [r for r in records if r.get("document_hash") not in existing_hashes]
         skipped = len(records) - len(to_insert)
@@ -373,7 +376,7 @@ def load_microcurriculos_for_path(
                 (program_id,),
             )
             row = cur.fetchone()
-            post_count = (row["count"] if row else 0) if isinstance(row, dict) else (row[0] if row else 0)
+            post_count = row[0] if row else 0
 
         expected_post = pre_count + inserted
         if post_count != expected_post:
