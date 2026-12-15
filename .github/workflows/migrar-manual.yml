@@ -57,29 +57,49 @@ jobs:
 
       - name: Ejecutar migración 038 (dry-run o apply)
         id: migracion
+        shell: bash
         env:
           RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+          PYTHONPATH: ${{ github.workspace }}
           INPUT_CONFIRMAR: ${{ github.event.inputs.confirmar }}
         run: |
+          set -o pipefail
           if [ "$INPUT_CONFIRMAR" = "CARGAR" ]; then
             echo "MODO: APPLY (confirmar=CARGAR)"
             python scripts/ingesta/aplicar_migracion.py \
               database/migrations/038_especializaciones_nivel_tipo.sql \
-              --apply CARGAR | tee /tmp/migracion_output.txt
+              --apply CARGAR 2>&1 | tee /tmp/migracion_output.txt
           else
             echo "MODO: DRY-RUN (confirmar != CARGAR)"
             python scripts/ingesta/aplicar_migracion.py \
               database/migrations/038_especializaciones_nivel_tipo.sql \
-              | tee /tmp/migracion_output.txt
+              2>&1 | tee /tmp/migracion_output.txt
           fi
 
       - name: Verificar salida del script
+        env:
+          INPUT_CONFIRMAR: ${{ github.event.inputs.confirmar }}
         run: |
-          if ! grep -q "Mode:" /tmp/migracion_output.txt; then
-            echo "ERROR: La salida del script no contiene 'Mode:' — el script no se ejecutó correctamente"
+          if grep -q "Traceback" /tmp/migracion_output.txt || grep -q "^ERROR" /tmp/migracion_output.txt; then
+            echo "ERROR: la salida del script contiene errores"
+            cat /tmp/migracion_output.txt
             exit 1
           fi
-          echo "OK: salida del script contiene 'Mode:'"
+          if [ "$INPUT_CONFIRMAR" = "CARGAR" ]; then
+            if ! grep -q "COMMIT exitoso" /tmp/migracion_output.txt; then
+              echo "ERROR: modo apply no encontró confirmación de commit exitoso"
+              cat /tmp/migracion_output.txt
+              exit 1
+            fi
+            echo "OK: commit exitoso confirmado"
+          else
+            if ! grep -q "Dry-run completado" /tmp/migracion_output.txt; then
+              echo "ERROR: modo dry-run no encontró 'Dry-run completado'"
+              cat /tmp/migracion_output.txt
+              exit 1
+            fi
+            echo "OK: Dry-run completado confirmado"
+          fi
 
       - name: Verificar columna nivel_tipo (solo en apply)
         if: ${{ github.event.inputs.confirmar == 'CARGAR' }}
