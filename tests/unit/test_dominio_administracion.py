@@ -103,3 +103,35 @@ def test_existing_domain_definitions_unchanged():
     from scrapers.taxonomy.domain_taxonomy import DOMAIN_BY_CODE
     for code in ("finanzas", "management", "gestion_humana", "marketing", "transversal"):
         assert code in DOMAIN_BY_CODE, f"Domain {code!r} unexpectedly missing"
+
+
+# ---------------------------------------------------------------------------
+# Workflow onboard-programa-manual.yml: options must match VALID_DOMAINS
+# ---------------------------------------------------------------------------
+
+def test_workflow_domain_options_match_valid_domains():
+    """The 'domain' input options in onboard-programa-manual.yml must equal VALID_DOMAINS."""
+    import re
+    from pathlib import Path
+    from scripts.ingesta.onboard_programa_completo import VALID_DOMAINS
+
+    workflow_path = Path(__file__).parents[2] / ".github" / "workflows" / "onboard-programa-manual.yml"
+    text = workflow_path.read_text()
+
+    # Extract the options block under 'domain:' (the second choice input)
+    # Find the domain: block and its options list
+    # We look for the lines after 'domain:' up to the next non-indented key
+    domain_section_match = re.search(
+        r"domain:.*?options:\s*\n((?:\s+-\s+\S+\n)+)",
+        text,
+        re.DOTALL,
+    )
+    assert domain_section_match, "Could not find 'domain' options block in workflow"
+    options_text = domain_section_match.group(1)
+    workflow_options = sorted(re.findall(r"^\s+-\s+(\S+)", options_text, re.MULTILINE))
+    valid_sorted = sorted(VALID_DOMAINS)
+
+    assert workflow_options == valid_sorted, (
+        f"Workflow domain options {workflow_options} != VALID_DOMAINS {valid_sorted}. "
+        "Update .github/workflows/onboard-programa-manual.yml to match."
+    )
