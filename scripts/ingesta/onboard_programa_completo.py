@@ -69,7 +69,7 @@ from backend.database_config import get_connection_parameters
 # ---------------------------------------------------------------------------
 
 VALID_DOMAINS = [
-    "criminologia", "datos", "education", "finanzas", "gestion",
+    "administracion", "criminologia", "datos", "education", "finanzas", "gestion",
     "marketing_commercial", "negocios_internacionales", "project_management",
     "redes", "seguridad", "software", "sst",
 ]
