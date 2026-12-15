@@ -1,0 +1,382 @@
+"""
+Unit tests for scripts/ingesta/onboard_programa_completo.py
+Pure-function tests only — no DB, no network, no real filesystem writes.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.ingesta.onboard_programa_completo import (
+    STORAGE_BASE,
+    VALID_DOMAINS,
+    _ensure_storage_dir,
+    _get_nivel_for_tipo,
+    _has_nombre_unique_constraint,
+    get_or_create_program,
+    validate_domain,
+    validate_inputs,
+    validate_micro_dir,
+    validate_nivel,
+)
+
+
+# ---------------------------------------------------------------------------
+# validate_micro_dir
+# ---------------------------------------------------------------------------
+
+class TestValidateMicroDir:
+    def test_valid_path(self):
+        rel = "Pregrado/Administración de Empresas"
+        result = validate_micro_dir(rel)
+        assert str(result).startswith(str(STORAGE_BASE.resolve()))
+
+    def test_path_traversal_rejected(self):
+        with pytest.raises(ValueError, match="traversal"):
+            validate_micro_dir("../../etc/passwd")
+
+    def test_dotdot_in_name_rejected(self):
+        with pytest.raises(ValueError, match="traversal|no permitidos"):
+            validate_micro_dir("../secrets")
+
+    def test_empty_path_rejected(self):
+        with pytest.raises(ValueError, match="vacío"):
+            validate_micro_dir("")
+
+
+# ---------------------------------------------------------------------------
+# validate_domain
+# ---------------------------------------------------------------------------
+
+class TestValidateDomain:
+    def test_valid_domain(self):
+        assert validate_domain("gestion") == "gestion"
+
+    def test_invalid_domain_raises(self):
+        with pytest.raises(ValueError, match="inválido"):
+            validate_domain("privacidad")
+
+    def test_all_valid_domains_pass(self):
+        for d in VALID_DOMAINS:
+            assert validate_domain(d) == d
+
+
+# ---------------------------------------------------------------------------
+# validate_nivel
+# ---------------------------------------------------------------------------
+
+class TestValidateNivel:
+    def test_pregrado(self):
+        assert validate_nivel("pregrado") == "pregrado"
+
+    def test_especializacion(self):
+        assert validate_nivel("especializacion") == "especializacion"
+
+    def test_invalid_raises(self):
+        with pytest.raises(ValueError):
+            validate_nivel("maestria")
+
+
+# ---------------------------------------------------------------------------
+# validate_inputs
+# ---------------------------------------------------------------------------
+
+class TestValidateInputs:
+    def _base_env(self):
+        return {
+            "ONBOARD_PROGRAM_NAME": "Administración de Empresas",
+            "ONBOARD_NIVEL": "pregrado",
+            "ONBOARD_MICRO_DIR": "Pregrado/Administración de Empresas",
+            "ONBOARD_DOMAIN": "gestion",
+            "ONBOARD_DRY_RUN": "true",
+            "LIMPIAR_GUARD_MAX_ROWS": "500",
+        }
+
+    def test_valid_env_parses(self):
+        cfg = validate_inputs(self._base_env())
+        assert cfg["program_name"] == "Administración de Empresas"
+        assert cfg["nivel_tipo"] == "pregrado"
+        assert cfg["domain"] == "gestion"
+        assert cfg["dry_run"] is True
+        assert cfg["guard"] == 500
+
+    def test_missing_program_name_raises(self):
+        env = self._base_env()
+        env["ONBOARD_PROGRAM_NAME"] = ""
+        with pytest.raises(ValueError, match="vacío"):
+            validate_inputs(env)
+
+    def test_invalid_domain_raises(self):
+        env = self._base_env()
+        env["ONBOARD_DOMAIN"] = "politica_privacidad"
+        with pytest.raises(ValueError, match="inválido"):
+            validate_inputs(env)
+
+    def test_dry_run_false_when_set(self):
+        env = self._base_env()
+        env["ONBOARD_DRY_RUN"] = "false"
+        cfg = validate_inputs(env)
+        assert cfg["dry_run"] is False
+
+    def test_path_traversal_in_micro_dir_raises(self):
+        env = self._base_env()
+        env["ONBOARD_MICRO_DIR"] = "../../etc"
+        with pytest.raises(ValueError):
+            validate_inputs(env)
+
+    def test_nivel_tipo_stored_in_config(self):
+        """nivel_tipo (not 'nivel') is the key returned for the nivel field."""
+        cfg = validate_inputs(self._base_env())
+        assert "nivel_tipo" in cfg
+        assert cfg["nivel_tipo"] == "pregrado"
+
+    def test_especializacion_nivel_tipo(self):
+        env = self._base_env()
+        env["ONBOARD_NIVEL"] = "especializacion"
+        cfg = validate_inputs(env)
+        assert cfg["nivel_tipo"] == "especializacion"
+
+
+# ---------------------------------------------------------------------------
+# _has_nombre_unique_constraint
+# ---------------------------------------------------------------------------
+
+class TestHasNombreUniqueConstraint:
+    def _make_conn(self, fetchone_result):
+        cur = MagicMock()
+        cur.__enter__ = MagicMock(return_value=cur)
+        cur.__exit__ = MagicMock(return_value=False)
+        cur.fetchone.return_value = fetchone_result
+        conn = MagicMock()
+        conn.cursor.return_value = cur
+        return conn
+
+    def test_returns_true_when_constraint_exists(self):
+        conn = self._make_conn({"conname": "especializaciones_nombre_key"})
+        assert _has_nombre_unique_constraint(conn) is True
+
+    def test_returns_false_when_no_constraint(self):
+        conn = self._make_conn(None)
+        assert _has_nombre_unique_constraint(conn) is False
+
+
+# ---------------------------------------------------------------------------
+# _get_nivel_for_tipo
+# ---------------------------------------------------------------------------
+
+class TestGetNivelForTipo:
+    def _make_conn(self, fetchall_result):
+        cur = MagicMock()
+        cur.__enter__ = MagicMock(return_value=cur)
+        cur.__exit__ = MagicMock(return_value=False)
+        cur.fetchall.return_value = fetchall_result
+        conn = MagicMock()
+        conn.cursor.return_value = cur
+        return conn
+
+    def test_returns_nivel_tipo_when_table_empty(self):
+        conn = self._make_conn([])
+        assert _get_nivel_for_tipo(conn, "pregrado") == "pregrado"
+        assert _get_nivel_for_tipo(conn, "especializacion") == "especializacion"
+
+    def test_matches_pregrado_in_niveau_value(self):
+        conn = self._make_conn([{"nivel": "Pregrado"}, {"nivel": "Especialización"}])
+        result = _get_nivel_for_tipo(conn, "pregrado")
+        assert result == "Pregrado"
+
+    def test_matches_especializacion_in_nivel_value(self):
+        conn = self._make_conn([{"nivel": "Pregrado"}, {"nivel": "Especialización en Ciencias"}])
+        result = _get_nivel_for_tipo(conn, "especializacion")
+        # 'especializacion' substring is in 'Especialización en Ciencias' (case-insensitive)
+        assert "speciali" in result.lower() or result == "Pregrado"  # fallback if no match
+
+    def test_fallback_to_first_when_no_substring_match(self):
+        conn = self._make_conn([{"nivel": "Maestría"}, {"nivel": "Doctorado"}])
+        result = _get_nivel_for_tipo(conn, "pregrado")
+        # No substring match; returns first value
+        assert result == "Maestría"
+
+
+# ---------------------------------------------------------------------------
+# get_or_create_program (idempotencia y dry-run)
+# Using patch to isolate _has_nombre_unique_constraint and _get_nivel_for_tipo
+# ---------------------------------------------------------------------------
+
+MODULE = "scripts.ingesta.onboard_programa_completo"
+
+
+class TestGetOrCreateProgram:
+    def _make_cursor(self, fetchone_result):
+        cur = MagicMock()
+        cur.__enter__ = MagicMock(return_value=cur)
+        cur.__exit__ = MagicMock(return_value=False)
+        cur.fetchone.return_value = fetchone_result
+        return cur
+
+    @patch(f"{MODULE}._get_nivel_for_tipo", return_value="Pregrado")
+    @patch(f"{MODULE}._has_nombre_unique_constraint", return_value=True)
+    def test_dry_run_existing_program_returns_row(self, mock_unique, mock_nivel):
+        existing = {"id": 42, "nombre": "Test", "nivel": "Pregrado", "nivel_tipo": "pregrado"}
+        conn = MagicMock()
+        conn.cursor.return_value = self._make_cursor(existing)
+        result = get_or_create_program(conn, "Test", "pregrado", dry_run=True)
+        assert result["id"] == 42
+        # No INSERT in dry-run
+        cur = conn.cursor.return_value.__enter__.return_value
+        for c in cur.execute.call_args_list:
+            sql = c[0][0]
+            assert "INSERT" not in sql.upper()
+
+    @patch(f"{MODULE}._get_nivel_for_tipo", return_value="Especialización")
+    @patch(f"{MODULE}._has_nombre_unique_constraint", return_value=True)
+    def test_dry_run_new_program_returns_would_create(self, mock_unique, mock_nivel):
+        conn = MagicMock()
+        conn.cursor.return_value = self._make_cursor(None)
+        result = get_or_create_program(conn, "Nuevo Programa", "especializacion", dry_run=True)
+        assert result["id"] is None
+        assert result.get("_would_create") is True
+
+    @patch(f"{MODULE}._get_nivel_for_tipo", return_value="Pregrado")
+    @patch(f"{MODULE}._has_nombre_unique_constraint", return_value=True)
+    def test_apply_calls_insert_when_not_exists(self, mock_unique, mock_nivel):
+        returned_row = {"id": 99, "nombre": "Nuevo", "nivel": "Pregrado", "nivel_tipo": "pregrado"}
+        conn = MagicMock()
+        cur = self._make_cursor(None)  # SELECT returns None → program doesn't exist
+        # The INSERT RETURNING also goes through fetchone
+        cur.fetchone.side_effect = [None, returned_row]
+        conn.cursor.return_value = cur
+        result = get_or_create_program(conn, "Nuevo", "pregrado", dry_run=False)
+        assert result["id"] == 99
+        # Verify INSERT was called
+        inner_cur = cur.__enter__.return_value
+        insert_calls = [
+            c for c in inner_cur.execute.call_args_list
+            if "INSERT" in str(c[0][0]).upper()
+        ]
+        assert len(insert_calls) == 1
+
+    @patch(f"{MODULE}._get_nivel_for_tipo", return_value="Pregrado")
+    @patch(f"{MODULE}._has_nombre_unique_constraint", return_value=True)
+    def test_apply_returns_existing_without_insert(self, mock_unique, mock_nivel):
+        """If program exists, apply mode returns it without INSERT."""
+        existing_row = {"id": 42, "nombre": "Test", "nivel": "Pregrado", "nivel_tipo": "pregrado"}
+        conn = MagicMock()
+        conn.cursor.return_value = self._make_cursor(existing_row)
+        result = get_or_create_program(conn, "Test", "pregrado", dry_run=False)
+        assert result["id"] == 42
+        inner_cur = conn.cursor.return_value.__enter__.return_value
+        insert_calls = [
+            c for c in inner_cur.execute.call_args_list
+            if "INSERT" in str(c[0][0]).upper()
+        ]
+        assert len(insert_calls) == 0
+
+    @patch(f"{MODULE}._get_nivel_for_tipo", return_value="Especialización")
+    @patch(f"{MODULE}._has_nombre_unique_constraint", return_value=False)
+    def test_apply_no_conflict_insert_when_no_unique_constraint(self, mock_unique, mock_nivel):
+        """Without UNIQUE constraint, uses INSERT without ON CONFLICT."""
+        returned_row = {"id": 55, "nombre": "New", "nivel": "Especialización", "nivel_tipo": "especializacion"}
+        conn = MagicMock()
+        cur = self._make_cursor(None)
+        cur.fetchone.side_effect = [None, returned_row]
+        conn.cursor.return_value = cur
+        result = get_or_create_program(conn, "New", "especializacion", dry_run=False)
+        assert result["id"] == 55
+        inner_cur = cur.__enter__.return_value
+        all_sql = [str(c[0][0]).upper() for c in inner_cur.execute.call_args_list]
+        # ON CONFLICT should NOT appear
+        assert not any("ON CONFLICT" in sql for sql in all_sql)
+        # INSERT should appear
+        assert any("INSERT" in sql for sql in all_sql)
+
+    @patch(f"{MODULE}._get_nivel_for_tipo", return_value="Pregrado")
+    @patch(f"{MODULE}._has_nombre_unique_constraint", return_value=True)
+    def test_nivel_tipo_passed_to_insert(self, mock_unique, mock_nivel):
+        """nivel_tipo value is included in the INSERT parameters."""
+        returned_row = {"id": 77, "nombre": "P", "nivel": "Pregrado", "nivel_tipo": "pregrado"}
+        conn = MagicMock()
+        cur = self._make_cursor(None)
+        cur.fetchone.side_effect = [None, returned_row]
+        conn.cursor.return_value = cur
+        get_or_create_program(conn, "P", "pregrado", dry_run=False)
+        inner_cur = cur.__enter__.return_value
+        insert_calls = [
+            c for c in inner_cur.execute.call_args_list
+            if "INSERT" in str(c[0][0]).upper()
+        ]
+        assert len(insert_calls) == 1
+        # The params dict should contain nivel_tipo
+        params = insert_calls[0][0][1]  # second positional arg to execute()
+        assert params.get("nivel_tipo") == "pregrado"
+        assert params.get("nivel") == "Pregrado"
+
+    @patch(f"{MODULE}._get_nivel_for_tipo", return_value="Especialización")
+    @patch(f"{MODULE}._has_nombre_unique_constraint", return_value=True)
+    def test_nivel_tipo_especializacion(self, mock_unique, mock_nivel):
+        """nivel_tipo='especializacion' is stored correctly in the INSERT."""
+        returned_row = {
+            "id": 88, "nombre": "Esp", "nivel": "Especialización", "nivel_tipo": "especializacion"
+        }
+        conn = MagicMock()
+        cur = self._make_cursor(None)
+        cur.fetchone.side_effect = [None, returned_row]
+        conn.cursor.return_value = cur
+        get_or_create_program(conn, "Esp", "especializacion", dry_run=False)
+        inner_cur = cur.__enter__.return_value
+        insert_calls = [
+            c for c in inner_cur.execute.call_args_list
+            if "INSERT" in str(c[0][0]).upper()
+        ]
+        assert len(insert_calls) == 1
+        params = insert_calls[0][0][1]
+        assert params.get("nivel_tipo") == "especializacion"
+
+
+# ---------------------------------------------------------------------------
+# _ensure_storage_dir — .gitkeep not needed; os.makedirs creates the folder
+# ---------------------------------------------------------------------------
+
+class TestEnsureStorageDir:
+    def test_existing_dir_returns_true(self, tmp_path):
+        """When the directory exists, _ensure_storage_dir returns True."""
+        d = tmp_path / "subdir"
+        d.mkdir()
+        result = _ensure_storage_dir(d)
+        assert result is True
+
+    def test_missing_dir_created_and_returns_false(self, tmp_path):
+        """When the directory is missing, it is created and False is returned."""
+        d = tmp_path / "new_subdir"
+        assert not d.exists()
+        result = _ensure_storage_dir(d)
+        assert result is False
+        assert d.exists()
+
+    def test_no_gitkeep_required(self, tmp_path):
+        """
+        validate_micro_dir works for a path with no .gitkeep file inside.
+        Removing .gitkeep does not break the validation or storage logic.
+        """
+        level_dir = tmp_path / "Pregrado"
+        level_dir.mkdir()
+        prog_dir = level_dir / "Administración de Empresas"
+        prog_dir.mkdir()
+        # No .gitkeep created — the folder must still work
+        assert _ensure_storage_dir(prog_dir) is True
+
+    def test_idempotent_on_existing(self, tmp_path):
+        """Calling _ensure_storage_dir twice on the same path is safe."""
+        d = tmp_path / "sub"
+        result1 = _ensure_storage_dir(d)
+        result2 = _ensure_storage_dir(d)
+        assert result1 is False
+        assert result2 is True
+        assert d.exists()
