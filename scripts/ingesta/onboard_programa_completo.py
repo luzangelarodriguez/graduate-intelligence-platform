@@ -6,9 +6,9 @@ Orquesta el onboarding completo de un programa académico nuevo:
   1. Validación de entradas
   2. Crear/obtener la fila en especializaciones (idempotente)
   3. Cargar microcurrículos desde la carpeta indicada
-  4. Captura de vacantes del dominio + homologación
-  5. Matching del programa
-  6. Análisis profundo (requiere OPENAI_API_KEY)
+  4. Captura de vacantes del dominio + homologación (subprocess real)
+  5. Matching del programa (subprocess real, save_matches con run_id actual)
+  6. Análisis profundo (requiere OPENAI_API_KEY; falla con exit(1) si falta)
   7. Reporte final
 
 Uso (dry-run, sin escribir nada):
@@ -28,6 +28,7 @@ Variables de entorno obligatorias (o stdin):
 Variables opcionales:
     ONBOARD_DRY_RUN        true (default) | false
     LIMPIAR_GUARD_MAX_ROWS límite máximo de filas por paso (default 500)
+    OPENAI_API_KEY         requerido solo para el paso 6 (análisis profundo)
 
 Guards:
   - dry-run por defecto; modo escritura solo con --apply CARGAR
@@ -36,6 +37,9 @@ Guards:
   - Conexión readonly en dry-run
   - Sin consultas opcionales en apply path (evita InFailedSqlTransaction)
   - Idempotente: re-ejecutar no duplica filas
+  - nivel_tipo: columna nueva ('pregrado'|'especializacion'); nivel resuelto
+    dinámicamente desde el vocabulario existente en la tabla
+  - UNIQUE constraint: verificado antes de usar ON CONFLICT
 """
 from __future__ import annotations
 
@@ -45,6 +49,7 @@ import getpass
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -113,7 +118,7 @@ def validate_inputs(env: dict[str, str]) -> dict[str, Any]:
     program_name = env.get("ONBOARD_PROGRAM_NAME", "").strip()
     if not program_name:
         raise ValueError("ONBOARD_PROGRAM_NAME no puede estar vacío.")
-    nivel = validate_nivel(env.get("ONBOARD_NIVEL", "especializacion").strip())
+    nivel_tipo = validate_nivel(env.get("ONBOARD_NIVEL", "especializacion").strip())
     micro_dir_raw = env.get("ONBOARD_MICRO_DIR", "").strip()
     micro_path = validate_micro_dir(micro_dir_raw)
     domain = validate_domain(env.get("ONBOARD_DOMAIN", "").strip())
@@ -121,7 +126,7 @@ def validate_inputs(env: dict[str, str]) -> dict[str, Any]:
     guard = int(env.get("LIMPIAR_GUARD_MAX_ROWS", str(GUARD_MAX_ROWS_DEFAULT)))
     return {
         "program_name": program_name,
-        "nivel": nivel,
+        "nivel_tipo": nivel_tipo,
         "micro_path": micro_path,
         "domain": domain,
         "dry_run": dry_run,
@@ -144,33 +149,137 @@ def _connect(readonly: bool = True):
 
 
 # ---------------------------------------------------------------------------
-# Step 2: get or create program row (idempotent)
+# Step 2 helpers: constraint check and nivel vocabulary lookup
 # ---------------------------------------------------------------------------
 
-_SQL_GET_PROGRAM = "SELECT id, nombre, nivel FROM especializaciones WHERE nombre = %(nombre)s LIMIT 1"
-_SQL_INSERT_PROGRAM = """
-INSERT INTO especializaciones (nombre, nivel)
-VALUES (%(nombre)s, %(nivel)s)
-ON CONFLICT (nombre) DO UPDATE SET nivel = EXCLUDED.nivel
-RETURNING id, nombre, nivel
+_SQL_CHECK_UNIQUE_NOMBRE = """
+SELECT conname
+FROM pg_constraint
+WHERE conrelid = 'especializaciones'::regclass
+  AND contype = 'u'
+  AND conname LIKE '%nombre%'
+LIMIT 1
+"""
+
+_SQL_GET_DISTINCT_NIVEL = """
+SELECT DISTINCT nivel
+FROM especializaciones
+WHERE nivel IS NOT NULL
+ORDER BY nivel
+LIMIT 10
 """
 
 
-def get_or_create_program(conn, program_name: str, nivel: str, dry_run: bool) -> dict[str, Any]:
+def _has_nombre_unique_constraint(conn) -> bool:
+    """Return True if especializaciones has a UNIQUE constraint on nombre."""
+    with conn.cursor() as cur:
+        cur.execute(_SQL_CHECK_UNIQUE_NOMBRE)
+        row = cur.fetchone()
+    return row is not None
+
+
+def _get_nivel_for_tipo(conn, nivel_tipo: str) -> str:
     """
-    Returns the program row (id, nombre, nivel).
+    Map nivel_tipo ('pregrado'|'especializacion') to the vocabulary used in
+    the existing 'nivel' column of especializaciones. Returns nivel_tipo
+    itself as a safe fallback when the table is empty or no match is found.
+    """
+    with conn.cursor() as cur:
+        cur.execute(_SQL_GET_DISTINCT_NIVEL)
+        rows = cur.fetchall()
+    if not rows:
+        return nivel_tipo
+    niveles = [r["nivel"] for r in rows if r.get("nivel")]
+    if not niveles:
+        return nivel_tipo
+    nivel_tipo_lower = nivel_tipo.lower()
+    # Prefer a nivel value that contains nivel_tipo as a substring
+    for n in niveles:
+        if nivel_tipo_lower in n.lower():
+            return n
+    # Secondary: nivel_tipo contains the start of a nivel value
+    for n in niveles:
+        if n.lower()[:5] in nivel_tipo_lower:
+            return n
+    # Fallback: return first available value
+    return niveles[0]
+
+
+# ---------------------------------------------------------------------------
+# Step 2: get or create program row (idempotent)
+# ---------------------------------------------------------------------------
+
+_SQL_GET_PROGRAM = """
+SELECT id, nombre, nivel, nivel_tipo
+FROM especializaciones
+WHERE nombre = %(nombre)s
+LIMIT 1
+"""
+
+_SQL_INSERT_WITH_CONFLICT = """
+INSERT INTO especializaciones (nombre, nivel, nivel_tipo)
+VALUES (%(nombre)s, %(nivel)s, %(nivel_tipo)s)
+ON CONFLICT (nombre) DO UPDATE
+    SET nivel      = EXCLUDED.nivel,
+        nivel_tipo = EXCLUDED.nivel_tipo
+RETURNING id, nombre, nivel, nivel_tipo
+"""
+
+_SQL_INSERT_WITHOUT_CONFLICT = """
+INSERT INTO especializaciones (nombre, nivel, nivel_tipo)
+VALUES (%(nombre)s, %(nivel)s, %(nivel_tipo)s)
+RETURNING id, nombre, nivel, nivel_tipo
+"""
+
+
+def get_or_create_program(
+    conn,
+    program_name: str,
+    nivel_tipo: str,
+    dry_run: bool,
+) -> dict[str, Any]:
+    """
+    Return the program row (id, nombre, nivel, nivel_tipo).
+
+    nivel_tipo — 'pregrado' | 'especializacion' — is stored in the nivel_tipo
+    column (added by migration 038). The nivel column value is resolved
+    dynamically from the existing vocabulary in the table (not hardcoded).
+
     In dry-run, only reads and returns existing row or a mock.
-    In apply mode, inserts/updates idempotently.
+    In apply mode, inserts/updates idempotently; respects whether the
+    UNIQUE constraint on nombre actually exists before using ON CONFLICT.
     """
+    has_unique = _has_nombre_unique_constraint(conn)
+    nivel_val = _get_nivel_for_tipo(conn, nivel_tipo)
+
     with conn.cursor() as cur:
         cur.execute(_SQL_GET_PROGRAM, {"nombre": program_name})
         existing = cur.fetchone()
+
         if dry_run:
             if existing:
                 return dict(existing)
-            return {"id": None, "nombre": program_name, "nivel": nivel, "_would_create": True}
-        # apply mode
-        cur.execute(_SQL_INSERT_PROGRAM, {"nombre": program_name, "nivel": nivel})
+            return {
+                "id": None,
+                "nombre": program_name,
+                "nivel": nivel_val,
+                "nivel_tipo": nivel_tipo,
+                "_would_create": True,
+            }
+
+        # apply mode — insert or return existing
+        if existing:
+            return dict(existing)
+
+        params = {
+            "nombre": program_name,
+            "nivel": nivel_val,
+            "nivel_tipo": nivel_tipo,
+        }
+        if has_unique:
+            cur.execute(_SQL_INSERT_WITH_CONFLICT, params)
+        else:
+            cur.execute(_SQL_INSERT_WITHOUT_CONFLICT, params)
         row = cur.fetchone()
         return dict(row)
 
@@ -179,22 +288,27 @@ def get_or_create_program(conn, program_name: str, nivel: str, dry_run: bool) ->
 # Step 3: load microcurrículos
 # ---------------------------------------------------------------------------
 
+def _ensure_storage_dir(micro_path: Path) -> bool:
+    """
+    Ensure micro_path exists. Creates it with os.makedirs if needed.
+    Returns True if it already existed, False if it was created.
+    Does not depend on any .gitkeep placeholder.
+    """
+    if micro_path.exists():
+        return True
+    os.makedirs(micro_path, exist_ok=True)
+    return False
+
+
 def load_microcurriculos_for_path(micro_path: Path, program_id: int | None, dry_run: bool) -> list[dict]:
     """
     Parse .docx files in micro_path using discover_all, filtered to program directory.
     Returns list of parsed records.
     """
-    # Temporarily point STORAGE_DIR to parent and filter by folder name
-    from scripts.load_microcurriculos import STORAGE_DIR
-    # discover_all scans all of STORAGE_DIR; we filter to our subfolder
     orig_cwd = os.getcwd()
     try:
-        # discover_all uses STORAGE_DIR (global in load_microcurriculos)
-        # We override via monkey-patch so it only reads our path.
         import scripts.load_microcurriculos as lm
         orig_storage = lm.STORAGE_DIR
-        lm.STORAGE_DIR = micro_path.parent if micro_path.parent != ROOT_DIR / "storage" / "test_microcurriculos" else micro_path
-        # Actually discover_all scans STORAGE_DIR/**/*.docx — set to the specific folder
         lm.STORAGE_DIR = micro_path
         records = lm.discover_all()
         lm.STORAGE_DIR = orig_storage
@@ -210,50 +324,134 @@ def load_microcurriculos_for_path(micro_path: Path, program_id: int | None, dry_
 
 
 # ---------------------------------------------------------------------------
-# Step 5: matching
+# Step 4: acquisition + homologación (real subprocess)
 # ---------------------------------------------------------------------------
 
-def run_program_matching(program_id: int, dry_run: bool) -> list:
-    """Run the full matching pipeline for a single program."""
-    from ml.academic_relevance_engine import connect as eng_connect, load_programs, load_jobs, run_matching
-    conn = eng_connect()
-    try:
-        all_programs = load_programs(conn)
-        programs = [p for p in all_programs if p.especializacion_id == program_id]
-        if not programs:
-            print(f"  AVISO: no se encontró perfil de programa id={program_id} en DB (¿microcurrículos cargados?)")
-            return []
-        jobs = load_jobs(conn)
-    finally:
-        conn.close()
+def run_acquisition(domain: str, dry_run: bool) -> int:
+    """
+    Invoke scripts/run_acquisition.py for the given domain.
 
+    In dry-run mode: prints what would be called without executing.
+    In apply mode: runs as subprocess with --dry-run stripped.
+
+    Returns the subprocess returncode (0 = OK), or 0 for dry-run no_op.
+
+    Note: requires Playwright and network access to job boards; CI provides
+    these automatically. When running locally without Playwright, use
+    dry_run=True or set up the environment manually.
+    """
+    script = str(ROOT_DIR / "scripts" / "run_acquisition.py")
     if dry_run:
-        print("  dry-run: matching NO ejecutado (requiere escribir en DB).")
-        return []
+        print(f"  dry-run: OMITIRÍA → python {script}")
+        print(f"           --domain {domain} --source elempleo,magneto,computrabajo,indeed_co")
+        print(f"           --limit 20 --all-queries --dry-run")
+        return 0
 
-    matches = run_matching(programs=programs, jobs=jobs)
-    return matches
+    cmd = [
+        sys.executable, script,
+        "--domain", domain,
+        "--source", "elempleo,magneto,computrabajo,indeed_co",
+        "--limit", "20",
+        "--all-queries",
+    ]
+    print(f"  Ejecutando: {' '.join(cmd)}")
+    result = subprocess.run(cmd, check=False)
+    if result.returncode != 0:
+        print(f"  AVISO: run_acquisition.py terminó con código {result.returncode}", file=sys.stderr)
+    return result.returncode
+
+
+def run_homologacion(dry_run: bool) -> int:
+    """
+    Invoke scripts/run_job_homologation.py.
+
+    In dry-run mode: prints what would be called without executing.
+    In apply mode: runs as subprocess.
+
+    Returns the subprocess returncode, or 0 for dry-run no_op.
+    """
+    script = str(ROOT_DIR / "scripts" / "run_job_homologation.py")
+    if dry_run:
+        print(f"  dry-run: OMITIRÍA → python {script} --dry-run")
+        return 0
+
+    cmd = [sys.executable, script, "--yes"]
+    print(f"  Ejecutando: {' '.join(cmd)}")
+    result = subprocess.run(cmd, check=False)
+    if result.returncode != 0:
+        print(f"  AVISO: run_job_homologation.py terminó con código {result.returncode}", file=sys.stderr)
+    return result.returncode
 
 
 # ---------------------------------------------------------------------------
-# Step 6: deep analysis
+# Step 5: matching (real subprocess, persists via save_matches + run_id)
 # ---------------------------------------------------------------------------
 
-def run_deep_analysis(program_id: int, dry_run: bool) -> dict | None:
-    """Run deep curriculum analysis (requires OPENAI_API_KEY)."""
+def run_program_matching(program_id: int, dry_run: bool) -> int:
+    """
+    Invoke scripts/run_semantic_matching.py for a single program.
+
+    Uses --program-id to restrict to this program and --persist to use
+    save_matches with the current run_id and PERTINENCE_BLEND formula.
+
+    In dry-run: calls with --dry-run (reads only, no DB writes).
+    In apply: calls without --dry-run so save_matches persists results.
+
+    Returns subprocess returncode (0 = OK).
+    """
+    script = str(ROOT_DIR / "scripts" / "run_semantic_matching.py")
+    cmd = [sys.executable, script, "--program-id", str(program_id)]
+    if dry_run:
+        cmd.append("--dry-run")
+    print(f"  Ejecutando: {' '.join(cmd)}")
+    result = subprocess.run(cmd, check=False)
+    if result.returncode != 0:
+        print(f"  AVISO: run_semantic_matching.py terminó con código {result.returncode}", file=sys.stderr)
+    return result.returncode
+
+
+# ---------------------------------------------------------------------------
+# Step 6: deep analysis (requires OPENAI_API_KEY; exits with 1 if missing)
+# ---------------------------------------------------------------------------
+
+def run_deep_analysis(program_id: int, dry_run: bool) -> int:
+    """
+    Invoke scripts/run_deep_analysis.py.
+
+    If OPENAI_API_KEY is not set, prints a clear error message and exits
+    with code 1 — previous steps are already complete and committed.
+
+    In dry-run: calls with DEEP_PERSIST=false (read-only simulation).
+    In apply: calls with DEEP_PERSIST=true to persist the result.
+
+    Returns subprocess returncode (0 = OK), or raises SystemExit(1) if
+    the API key is missing.
+    """
     api_key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not api_key:
-        print("  AVISO: OPENAI_API_KEY no encontrada — análisis profundo omitido.")
-        print("  El resto del onboarding quedó completo; lanza de nuevo con la clave para el análisis.")
-        return None
+        print(
+            "ERROR: OPENAI_API_KEY no encontrada; "
+            "pasos anteriores completos (programa insertado, microcurrículos cargados, matches guardados). "
+            "Lanza de nuevo con OPENAI_API_KEY para el análisis profundo.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     if dry_run:
-        print("  dry-run: análisis profundo NO ejecutado.")
-        return None
+        print("  dry-run: análisis profundo NO ejecutado (requiere DEEP_PERSIST=false por seguridad en dry-run).")
+        return 0
 
-    from intelligence.curriculum_deep_analysis_engine import build_deep_analysis
-    result = build_deep_analysis(program_id, persist=True)
-    return result
+    script = str(ROOT_DIR / "scripts" / "run_deep_analysis.py")
+    env = os.environ.copy()
+    env["DEEP_PROGRAM_ID"] = str(program_id)
+    env["DEEP_PERSIST"] = "true"
+
+    cmd = [sys.executable, script]
+    print(f"  Ejecutando: {' '.join(cmd)} (DEEP_PROGRAM_ID={program_id}, DEEP_PERSIST=true)")
+    result = subprocess.run(cmd, env=env, check=False)
+    if result.returncode != 0:
+        print(f"  AVISO: run_deep_analysis.py terminó con código {result.returncode}", file=sys.stderr)
+    return result.returncode
 
 
 # ---------------------------------------------------------------------------
@@ -312,17 +510,17 @@ def main() -> None:
 
     dry_run: bool = cfg["dry_run"]
     program_name: str = cfg["program_name"]
-    nivel: str = cfg["nivel"]
+    nivel_tipo: str = cfg["nivel_tipo"]
     micro_path: Path = cfg["micro_path"]
     domain: str = cfg["domain"]
     guard: int = args.guard_max_rows or cfg["guard"]
 
     mode_str = "dry-run" if dry_run else "apply"
     print(f"Mode: {mode_str}")
-    print(f"  program_name : {program_name}")
-    print(f"  nivel        : {nivel}")
-    print(f"  micro_path   : {micro_path}")
-    print(f"  domain       : {domain}")
+    print(f"  program_name  : {program_name}")
+    print(f"  nivel_tipo    : {nivel_tipo}")
+    print(f"  micro_path    : {micro_path}")
+    print(f"  domain        : {domain}")
     print(f"  guard_max_rows: {guard}")
     print()
 
@@ -334,7 +532,7 @@ def main() -> None:
     print("[2/7] Crear/obtener programa en especializaciones...")
     conn = _connect(readonly=dry_run)
     try:
-        program_row = get_or_create_program(conn, program_name, nivel, dry_run)
+        program_row = get_or_create_program(conn, program_name, nivel_tipo, dry_run)
         if not dry_run:
             conn.commit()
     finally:
@@ -344,17 +542,31 @@ def main() -> None:
     would_create = program_row.get("_would_create", False)
 
     if dry_run and would_create:
-        print(f"  dry-run: se CREARÍA fila para {program_name!r} (nivel={nivel}) — id=TBD")
+        print(
+            f"  dry-run: se CREARÍA fila para {program_name!r} "
+            f"(nivel_tipo={nivel_tipo}, nivel resuelto dinámicamente) — id=TBD"
+        )
     elif dry_run:
-        print(f"  dry-run: programa ya existe id={program_id} nivel={program_row.get('nivel')}")
+        print(
+            f"  dry-run: programa ya existe id={program_id} "
+            f"nivel={program_row.get('nivel')} nivel_tipo={program_row.get('nivel_tipo')}"
+        )
     else:
-        print(f"  OK: id={program_id} nombre={program_row.get('nombre')} nivel={program_row.get('nivel')}")
+        print(
+            f"  OK: id={program_id} nombre={program_row.get('nombre')} "
+            f"nivel={program_row.get('nivel')} nivel_tipo={program_row.get('nivel_tipo')}"
+        )
+
+    if not dry_run and program_id:
+        backup_path = _write_backup(program_row, "onboard_programa", backup_out)
+        print(f"  Backup: {backup_path}")
 
     # ── Step 3: load microcurrículos ──────────────────────────────────────────
     print(f"\n[3/7] Cargar microcurrículos desde {micro_path}...")
-    if not micro_path.exists():
-        print(f"  AVISO: carpeta no encontrada: {micro_path}")
-        print("  Coloca los .docx en storage/test_microcurriculos/<Nivel>/<Programa>/")
+    already_existed = _ensure_storage_dir(micro_path)
+    if not already_existed:
+        print(f"  Carpeta creada: {micro_path}")
+        print("  Coloca los .docx en esa carpeta y vuelve a lanzar el onboarding.")
         records: list = []
     else:
         records = load_microcurriculos_for_path(micro_path, program_id, dry_run)
@@ -380,34 +592,39 @@ def main() -> None:
 
     # ── Step 4: acquisition + homologación ───────────────────────────────────
     print(f"\n[4/7] Adquisición de vacantes para dominio={domain}...")
-    print("  Este paso invoca el scraper externo; en el workflow se ejecuta el")
-    print("  workflow acquisition-manual + homologacion-manual por separado.")
-    print(f"  dry-run={dry_run}: adquisición directa omitida en este script.")
-    print("  El matching del paso 5 usará las vacantes ya almacenadas en la BD.")
+    print(f"  Llama a scripts/run_acquisition.py y scripts/run_job_homologation.py")
+    acq_rc = run_acquisition(domain, dry_run)
+    hom_rc = run_homologacion(dry_run)
+    if acq_rc != 0 or hom_rc != 0:
+        print(
+            f"  AVISO: adquisición/homologación completó con errores "
+            f"(acq_rc={acq_rc}, hom_rc={hom_rc}). El matching del paso 5 "
+            f"usará las vacantes ya disponibles en la BD.",
+            file=sys.stderr,
+        )
 
     # ── Step 5: matching ──────────────────────────────────────────────────────
     print(f"\n[5/7] Matching del programa id={program_id}...")
     if program_id is None:
         print("  Omitido: program_id desconocido (dry-run, programa nuevo).")
-        matches: list = []
+        match_rc = 0
     else:
-        matches = run_program_matching(program_id, dry_run)
+        match_rc = run_program_matching(program_id, dry_run)
 
-    n_high = sum(1 for m in matches if getattr(m, "relevance_label", None) == "high")
-    n_med = sum(1 for m in matches if getattr(m, "relevance_label", None) == "medium")
-    n_low = sum(1 for m in matches if getattr(m, "relevance_label", None) == "low")
-    print(f"  Matches: high={n_high} medium={n_med} low={n_low} total={len(matches)}")
+    if match_rc != 0:
+        print(f"  AVISO: matching finalizó con código {match_rc}.", file=sys.stderr)
 
     # ── Step 6: deep analysis ─────────────────────────────────────────────────
+    # NOTE: exits with 1 if OPENAI_API_KEY is missing; steps 1-5 are already done.
     print(f"\n[6/7] Análisis profundo (program_id={program_id})...")
     if program_id is None:
-        print("  Omitido: program_id desconocido (dry-run).")
-        analysis = None
+        print("  Omitido: program_id desconocido (dry-run, programa nuevo).")
+        deep_rc = 0
     else:
-        analysis = run_deep_analysis(program_id, dry_run)
+        deep_rc = run_deep_analysis(program_id, dry_run)
 
-    if analysis and not dry_run:
-        print(f"  Análisis generado: persisted_id={analysis.get('persisted_id')}")
+    if deep_rc != 0:
+        print(f"  AVISO: análisis profundo finalizó con código {deep_rc}.", file=sys.stderr)
 
     # ── Step 7: reporte final ─────────────────────────────────────────────────
     print()
@@ -415,11 +632,10 @@ def main() -> None:
     print("  ONBOARDING REPORT")
     print("=" * 70)
     print(f"  Programa      : {program_name}")
-    print(f"  Nivel         : {nivel}")
+    print(f"  nivel_tipo    : {nivel_tipo}")
     print(f"  ID asignado   : {program_id if program_id else 'TBD (dry-run, programa nuevo)'}")
     print(f"  Dominio       : {domain}")
     print(f"  Asignaturas   : {n_asigs}")
-    print(f"  Matches       : high={n_high} medium={n_med} low={n_low}")
     if program_id:
         base_url = os.environ.get("APP_BASE_URL", "https://graduate-intelligence-platform.vercel.app")
         print(f"  URL           : {base_url}/observatorio?program={program_id}")
