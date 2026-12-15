@@ -1,0 +1,67 @@
+planeacion estrategica|curriculo
+direccion estrategica|curriculo
+cuadro de mando integral|curriculo
+estrategia empresarial|curriculo
+gerencia financiera|curriculo
+analisis financiero|curriculo
+matematica financiera|curriculo
+estados financieros|curriculo
+contabilidad|curriculo
+niif|curriculo
+costos|curriculo
+costeo|curriculo
+impuestos|curriculo
+tributario|curriculo
+declaracion de renta|curriculo
+mercado de valores|curriculo
+inversiones|curriculo
+gestion del talento humano|curriculo
+seleccion de personal|curriculo
+legislacion laboral|curriculo
+comportamiento organizacional|curriculo
+gestion de operaciones|curriculo
+cadena de suministro|curriculo
+logistica|curriculo
+inventarios|curriculo
+mejora continua|curriculo
+sistema de gestion de calidad|curriculo
+iso 9001|curriculo
+gestion ambiental|curriculo
+iso 14001|curriculo
+sg-sst|curriculo
+gestion comercial|curriculo
+ventas|curriculo
+marketing digital|curriculo
+plan de marketing digital|curriculo
+redes sociales|curriculo
+community manager|curriculo
+seo|curriculo
+google ads|curriculo
+email marketing|curriculo
+comercio electronico|curriculo
+investigacion de mercados|curriculo
+liderazgo|curriculo
+trabajo en equipo|curriculo
+toma de decisiones|curriculo
+coaching|curriculo
+negociacion|curriculo
+resolucion de conflictos|curriculo
+innovacion|curriculo
+design thinking|curriculo
+emprendimiento|curriculo
+plan de negocios|curriculo
+modelo de negocio|curriculo
+estadistica|curriculo
+analisis de datos|curriculo
+excel|curriculo
+transformacion digital|curriculo
+derecho comercial|curriculo
+responsabilidad social empresarial|curriculo
+kpi|perfil_egreso
+indicadores de gestion|perfil_egreso
+presupuestos|perfil_egreso
+gestion de procesos|perfil_egreso
+gestion administrativa|perfil_egreso
+control de gestion|perfil_egreso
+gestion de proyectos|perfil_egreso
+power bi|perfil_egreso

@@ -117,6 +117,89 @@ _ASIGNATURA_MAP_BY_PROGRAM: dict[int, dict[str, str]] = {
         "examenes medicos ocupacionales":                     "Práctica Profesional",
         "inspeccion de puestos de trabajo":                   "Práctica Profesional",
     },
+    151: {
+        # Estrategia y dirección
+        "planeacion estrategica":          "Gerencia Estratégica de la Empresa I",
+        "direccion estrategica":           "Gerencia Estratégica de la Empresa I",
+        "cuadro de mando integral":        "Gerencia Estratégica de la Empresa I",
+        "estrategia empresarial":          "Gerencia Estratégica de la Empresa I",
+        # Finanzas
+        "gerencia financiera":             "Gerencia Financiera",
+        "analisis financiero":             "Gerencia Financiera",
+        "matematica financiera":           "Matemática Financiera",
+        "estados financieros":             "Contabilidad Financiera",
+        "mercado de valores":              "Análisis de mercados y valores financieros",
+        "inversiones":                     "Análisis de mercados y valores financieros",
+        # Contabilidad e impuestos
+        "contabilidad":                    "Contabilidad Financiera",
+        "niif":                            "Contabilidad Financiera",
+        "costos":                          "Contabilidad de Costos",
+        "costeo":                          "Contabilidad de Costos",
+        "impuestos":                       "Régimen tributario empresarial",
+        "tributario":                      "Régimen tributario empresarial",
+        "declaracion de renta":            "Régimen tributario empresarial",
+        # Talento humano
+        "gestion del talento humano":      "Gerencia del Talento Humano I",
+        "seleccion de personal":           "Gestión del Talento Humano II",
+        "legislacion laboral":             "Legislación Laboral Colombiana",
+        "comportamiento organizacional":   "Teoría y Comportamiento Organizacional",
+        # Operaciones y procesos
+        "gestion de operaciones":          "Gerencia de Operaciones",
+        "cadena de suministro":            "Gerencia de Operaciones",
+        "logistica":                       "Gerencia de Operaciones",
+        "inventarios":                     "Gerencia de Operaciones",
+        "mejora continua":                 "Gerencia de Operaciones",
+        # Calidad y SST
+        "sistema de gestion de calidad":   "Electiva de Profundización I: Sistema de Gestión de la Calidad ISO 9001",
+        "iso 9001":                        "Electiva de Profundización I: Sistema de Gestión de la Calidad ISO 9001",
+        "gestion ambiental":               "Electiva de Profundización II: Sistema de Gestión Ambiental ISO 14001",
+        "iso 14001":                       "Electiva de Profundización II: Sistema de Gestión Ambiental ISO 14001",
+        "sg-sst":                          "Gestión de la calidad en Seguridad y Salud en el Trabajo",
+        # Comercial y ventas
+        "gestion comercial":               "Gerencia Comercial",
+        "ventas":                          "Gerencia Comercial",
+        # Marketing digital
+        "marketing digital":               "Estrategias de Marketing Digital",
+        "plan de marketing digital":       "Electiva de Profundización, Optativa I. Plan de Marketing Digital",
+        "redes sociales":                  "Estrategias de Marketing Digital",
+        "community manager":               "Electiva de Profundización IV: Community Management y Social Media",
+        "seo":                             "Estrategias de Marketing Digital",
+        "google ads":                      "Estrategias de Marketing Digital",
+        "email marketing":                 "Estrategias de Marketing Digital",
+        "comercio electronico":            "COMERCIO ELECTRÓNICO Y MODELOS DE NEGOCIO EN INTERNET",
+        "investigacion de mercados":       "Estrategias de Marketing Digital",
+        # Habilidades directivas
+        "liderazgo":                       "Electiva I: Coaching y Liderazgo",
+        "coaching":                        "Electiva I: Coaching y Liderazgo",
+        "trabajo en equipo":               "Habilidades Directivas",
+        "toma de decisiones":              "Habilidades Directivas",
+        "negociacion":                     "CONFLICTO Y NEGOCIACIÓN",
+        "resolucion de conflictos":        "CONFLICTO Y NEGOCIACIÓN",
+        # Innovación y emprendimiento
+        "innovacion":                      "Electiva II: Innovación",
+        "design thinking":                 "Electiva II: Innovación",
+        "emprendimiento":                  "Creación y gestión de empresas en el entorno digital",
+        "plan de negocios":                "Creación y gestión de empresas en el entorno digital",
+        "modelo de negocio":               "COMERCIO ELECTRÓNICO Y MODELOS DE NEGOCIO EN INTERNET",
+        # Cuantitativo y datos
+        "estadistica":                     "Estadística",
+        "analisis de datos":               "Tecnología e Información en la Empresa Digital",
+        "excel":                           "Tecnología e Información en la Empresa Digital",
+        "transformacion digital":          "Tecnología e Información en la Empresa Digital",
+        "power bi":                        "Práctica Empresarial",
+        # Derecho
+        "derecho comercial":               "Fundamentos de Derecho Mercantil y Sociedades",
+        # RSE
+        "responsabilidad social empresarial": "Gestión Pública y de Responsabilidad Social",
+        # Perfil de egreso → Práctica Empresarial
+        "kpi":                             "Práctica Empresarial",
+        "indicadores de gestion":          "Práctica Empresarial",
+        "presupuestos":                    "Práctica Empresarial",
+        "gestion de procesos":             "Práctica Empresarial",
+        "gestion administrativa":          "Práctica Empresarial",
+        "control de gestion":              "Práctica Empresarial",
+        "gestion de proyectos":            "Práctica Empresarial",
+    },
 }
 
 # ---------------------------------------------------------------------------
