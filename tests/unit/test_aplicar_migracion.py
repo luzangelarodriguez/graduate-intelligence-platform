@@ -308,3 +308,109 @@ class TestWorkflowAndSysPath:
             "Script raised ModuleNotFoundError for 'backend' when run from an external cwd.\n"
             f"stderr: {result.stderr}"
         )
+
+
+# ---------------------------------------------------------------------------
+# set_session must only be called once (not inside a transaction)
+# ---------------------------------------------------------------------------
+
+class TestSetSessionCalledOnce:
+    """set_session raises ProgrammingError if called after any execute(); must be called exactly once."""
+
+    def _make_strict_conn(self):
+        """Return a mock connection whose set_session raises after any execute."""
+        executed = {"count": 0}
+        set_session_calls = {"count": 0}
+
+        class StrictCursor:
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                pass
+            def execute(self, sql, params=None):
+                executed["count"] += 1
+            def fetchone(self):
+                return None
+            def fetchall(self):
+                return []
+
+        def strict_set_session(**kwargs):
+            set_session_calls["count"] += 1
+            if executed["count"] > 0:
+                raise psycopg2.ProgrammingError(
+                    "set_session cannot be used inside a transaction"
+                )
+
+        import psycopg2 as _psycopg2
+        mock_conn = MagicMock()
+        mock_conn.set_session = MagicMock(side_effect=strict_set_session)
+        mock_conn.cursor.return_value = StrictCursor()
+        mock_conn.close = MagicMock()
+        return mock_conn, set_session_calls
+
+    def test_dry_run_set_session_called_at_most_once(self, tmp_path, capsys):
+        """dry_run must call set_session exactly once (before any execute)."""
+        import psycopg2
+        mig_dir = tmp_path / "database" / "migrations"
+        mig_dir.mkdir(parents=True)
+        sql_file = mig_dir / "038_add_nivel_tipo_especializaciones.sql"
+        sql_file.write_text("ALTER TABLE foo ADD COLUMN bar TEXT;\n")
+
+        mock_conn, set_session_calls = self._make_strict_conn()
+
+        orig_cwd = os.getcwd()
+        os.chdir(tmp_path)
+        try:
+            with patch("scripts.ingesta.aplicar_migracion.get_connection", return_value=mock_conn):
+                with patch("scripts.ingesta.aplicar_migracion.ensure_database_url"):
+                    main(["database/migrations/038_add_nivel_tipo_especializaciones.sql"])
+        finally:
+            os.chdir(orig_cwd)
+
+        assert set_session_calls["count"] == 1, (
+            f"set_session was called {set_session_calls['count']} times; expected exactly 1"
+        )
+
+    def test_apply_set_session_not_called(self, tmp_path, capsys):
+        """apply must NOT call set_session at all."""
+        mig_dir = tmp_path / "database" / "migrations"
+        mig_dir.mkdir(parents=True)
+        sql_file = mig_dir / "038_add_nivel_tipo_especializaciones.sql"
+        sql_file.write_text("ALTER TABLE especializaciones ADD COLUMN nivel_tipo TEXT;\n")
+
+        set_session_calls = {"count": 0}
+
+        class MockCursor:
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def execute(self, sql, params=None): pass
+            def fetchone(self): return {"column_name": "nivel_tipo"}
+            def fetchall(self): return [{"id": i} for i in (109, 146, 147, 148, 149, 150)]
+
+        mock_conn = MagicMock()
+        mock_conn.autocommit = False
+        mock_conn.cursor.return_value = MockCursor()
+        mock_conn.commit = MagicMock()
+        mock_conn.rollback = MagicMock()
+        mock_conn.close = MagicMock()
+
+        def track_set_session(**kwargs):
+            set_session_calls["count"] += 1
+
+        mock_conn.set_session = MagicMock(side_effect=track_set_session)
+
+        orig_cwd = os.getcwd()
+        os.chdir(tmp_path)
+        try:
+            with patch("scripts.ingesta.aplicar_migracion.get_connection", return_value=mock_conn):
+                with patch("scripts.ingesta.aplicar_migracion.ensure_database_url"):
+                    main([
+                        "database/migrations/038_add_nivel_tipo_especializaciones.sql",
+                        "--apply", "CARGAR"
+                    ])
+        finally:
+            os.chdir(orig_cwd)
+
+        assert set_session_calls["count"] == 0, (
+            f"apply called set_session {set_session_calls['count']} times; expected 0"
+        )
