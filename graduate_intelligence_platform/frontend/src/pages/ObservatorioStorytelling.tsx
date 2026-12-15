@@ -138,6 +138,16 @@ interface RediseniJob {
 // especializacion: everything else (1–26, 108)
 export type NivelPrograma = 'pregrado' | 'especializacion';
 
+export type ProgramEntry = {
+  id: number;
+  nivel: NivelPrograma;
+  label: string;
+  nombre: string;
+  creditos: number | null;
+  duracion: string | null;
+  periodicidad: string | null;
+};
+
 export const PROGRAMS = [
   { id: 13,  nivel: 'especializacion' as NivelPrograma, label: 'Visual Analytics & Big Data',    nombre: 'Especialización en Visual Analytics y Big Data', creditos: 30, duracion: '2', periodicidad: 'Semestral' },
   { id: 11,  nivel: 'especializacion' as NivelPrograma, label: 'Inteligencia Artificial',        nombre: 'Especialización en Inteligencia Artificial',     creditos: 30, duracion: '2', periodicidad: 'Semestral' },
@@ -152,12 +162,62 @@ export const PROGRAMS = [
   { id: 150, nivel: 'pregrado'        as NivelPrograma, label: 'Seguridad y Salud en el Trabajo', nombre: 'Pregrado en Administración de la Seguridad y Salud en el Trabajo', creditos: null, duracion: null, periodicidad: 'Semestral' },
 ];
 
-export function nivelForId(id: number): NivelPrograma {
-  return PROGRAMS.find(p => p.id === id)?.nivel ?? 'especializacion';
+export function nivelForId(id: number, programs: ProgramEntry[] = PROGRAMS): NivelPrograma {
+  return programs.find(p => p.id === id)?.nivel ?? 'especializacion';
 }
 
-export function firstProgramOfNivel(nivel: NivelPrograma): number {
-  return PROGRAMS.find(p => p.nivel === nivel)?.id ?? PROGRAMS[0].id;
+export function firstProgramOfNivel(nivel: NivelPrograma, programs: ProgramEntry[] = PROGRAMS): number {
+  return programs.find(p => p.nivel === nivel)?.id ?? programs[0]?.id ?? PROGRAMS[0].id;
+}
+
+/** Merge API catalog with the static PROGRAMS constant.
+ * - For IDs already in PROGRAMS: keep label, creditos, duracion, periodicidad from the
+ *   static constant; only adopt nivel from the API if the API provides a valid value.
+ * - For new IDs (only in API): clean "Pregrado en "/"Especialización en " prefixes from
+ *   the name to produce a compact label; leave creditos/duracion/periodicidad as null.
+ * - PROGRAMS entries absent from the API are always included as-is.
+ */
+export function mergeCatalog(
+  apiRows: Array<{ id: number; label: string; nombre: string; nivel: string; creditos: number | null; duracion: string | null; periodicidad: string | null }>,
+  staticPrograms: ProgramEntry[] = PROGRAMS,
+): ProgramEntry[] {
+  const staticMap = new Map<number, ProgramEntry>(staticPrograms.map(p => [p.id, p]));
+  const merged: ProgramEntry[] = [];
+  const seenIds = new Set<number>();
+
+  for (const p of apiRows) {
+    const existing = staticMap.get(p.id);
+    if (existing) {
+      // Known ID: preserve all curated static fields; adopt nivel from API if valid.
+      const apiNivel: NivelPrograma | undefined =
+        p.nivel === 'pregrado' || p.nivel === 'especializacion'
+          ? (p.nivel as NivelPrograma)
+          : undefined;
+      merged.push({ ...existing, nivel: apiNivel ?? existing.nivel });
+    } else {
+      // New ID from API: clean common prefixes to build a short label.
+      const cleanLabel = (p.nombre || p.label || '')
+        .replace(/^(Pregrado en |Especialización en |Especialidad en |Posgrado en )/i, '')
+        .trim();
+      merged.push({
+        id:          p.id,
+        nivel:       (p.nivel === 'pregrado' ? 'pregrado' : 'especializacion') as NivelPrograma,
+        label:       cleanLabel || p.nombre || p.label,
+        nombre:      p.nombre,
+        creditos:    null,
+        duracion:    null,
+        periodicidad: null,
+      });
+    }
+    seenIds.add(p.id);
+  }
+
+  // Append static programs not returned by the API (e.g. no data yet in DB).
+  for (const p of staticPrograms) {
+    if (!seenIds.has(p.id)) merged.push(p);
+  }
+
+  return merged;
 }
 
 // ─── Nav items ────────────────────────────────────────────────────────────────
@@ -652,7 +712,7 @@ function MetricCard({ label, value, badge, color = C.navy, sub }: {
 interface ViewProps {
   summary: Summary;
   prog: Programa;
-  meta: typeof PROGRAMS[0];
+  meta: ProgramEntry;
   veredicto: VeredictoOutput | null;
   coberturaPct: number;
   brechaPct: number;
@@ -3878,12 +3938,65 @@ function ViewContexto({ meta, programaId, coberturaPct, skills }: ViewProps) {
 
 // ─── Main page ────────────────────────────────────────────────────────────────
 export default function ObservatorioStorytelling() {
-  // Initialise from ?program= URL param; fall back to 13 (first especialización).
-  const initId = (() => {
+  // Dynamic program list — loaded from API, merged with PROGRAMS, falls back silently.
+  // 'catalogStatus' tracks whether the catalog fetch has settled (loaded or timed-out).
+  const [dynamicPrograms, setDynamicPrograms] = useState<ProgramEntry[]>(PROGRAMS);
+  const [catalogStatus, setCatalogStatus]     = useState<'loading' | 'done'>('loading');
+
+  useEffect(() => {
+    if (!API) {
+      setCatalogStatus('done');
+      return;
+    }
+    // 5-second timeout: if the API hasn't responded, unblock deep-link resolution.
+    const timeoutId = setTimeout(() => setCatalogStatus('done'), 5000);
+
+    fetch(`${API}/api/programs/catalog`)
+      .then(r => r.ok ? r.json() : Promise.reject(r))
+      .then((data: Array<{ id: number; label: string; nombre: string; nivel: string; creditos: number | null; duracion: string | null; periodicidad: string | null }>) => {
+        clearTimeout(timeoutId);
+        const merged = mergeCatalog(data);
+        if (merged.length > 0) setDynamicPrograms(merged);
+        setCatalogStatus('done');
+      })
+      .catch(() => {
+        clearTimeout(timeoutId);
+        setCatalogStatus('done');
+        /* silently keep static PROGRAMS */
+      });
+
+    return () => clearTimeout(timeoutId);
+  }, []);
+
+  // Raw URL param — read once; actual resolution waits for catalogStatus === 'done'.
+  const urlParamId = (() => {
     const raw = new URLSearchParams(window.location.search).get('program');
     const n = raw ? parseInt(raw, 10) : NaN;
-    return !isNaN(n) && PROGRAMS.some(p => p.id === n) ? n : 13;
+    return isNaN(n) ? null : n;
   })();
+
+  // Resolved program and nivel — set once catalog has settled so deep links with
+  // API-only program IDs work correctly.
+  const [programaId, setProgramaId] = useState<number>(() => {
+    // Safe initial value using static PROGRAMS only (catalog not yet loaded).
+    const n = urlParamId;
+    return n !== null && PROGRAMS.some(p => p.id === n) ? n : 13;
+  });
+  const [nivel, setNivel] = useState<NivelPrograma>(() => nivelForId(programaId));
+
+  // Once the catalog has loaded, re-evaluate the URL param against the full list.
+  const catalogResolvedRef = useRef(false);
+  useEffect(() => {
+    if (catalogStatus !== 'done' || catalogResolvedRef.current) return;
+    catalogResolvedRef.current = true;
+    if (urlParamId === null) return;
+    // If the URL param resolves to a program in the full (merged) list, apply it.
+    const found = dynamicPrograms.find(p => p.id === urlParamId);
+    if (found) {
+      setProgramaId(found.id);
+      setNivel(found.nivel);
+    }
+  }, [catalogStatus, dynamicPrograms, urlParamId]);
 
   const [summary, setSummary]               = useState<Summary | null>(null);
   const [skills, setSkills]                 = useState<SkillsAnalysis | null>(null);
@@ -3892,8 +4005,6 @@ export default function ObservatorioStorytelling() {
   const [ofertaDemandaError, setOfertaDemandaError] = useState(false);
   const [loading, setLoading]               = useState(true);
   const [isFallback, setIsFallback]         = useState(false);
-  const [programaId, setProgramaId]         = useState(initId);
-  const [nivel, setNivel]                   = useState<NivelPrograma>(nivelForId(initId));
   const [activeView, setActiveView]         = useState<ViewId>('resumen');
   const [pipelineLogOpen, setPipelineLogOpen] = useState(false);
   const [pipelineStatus, setPipelineStatus]   = useState<string>('idle');
@@ -3921,17 +4032,17 @@ export default function ObservatorioStorytelling() {
   }, []);
 
   // Handler: change nivel segment — keep current program if it belongs to new nivel,
-  // otherwise switch to the first program in the new nivel.
+  // otherwise switch to the first program in the new nivel (using the dynamic list).
   function handleNivelChange(newNivel: NivelPrograma) {
     setNivel(newNivel);
-    const currentStillValid = PROGRAMS.find(p => p.id === programaId)?.nivel === newNivel;
+    const currentStillValid = dynamicPrograms.find(p => p.id === programaId)?.nivel === newNivel;
     if (!currentStillValid) {
-      setProgramaId(firstProgramOfNivel(newNivel));
+      setProgramaId(firstProgramOfNivel(newNivel, dynamicPrograms));
     }
   }
 
   // Filtered program list for the current nivel
-  const programasDelNivel = PROGRAMS.filter(p => p.nivel === nivel);
+  const programasDelNivel = dynamicPrograms.filter(p => p.nivel === nivel);
 
   // Fetch summary
   useEffect(() => {
@@ -4065,7 +4176,7 @@ export default function ObservatorioStorytelling() {
   const d = summary!;
   const { totales, programas, top_matches, skill_matches } = d;
   const prog  = programas.find(p => p.id === programaId) ?? programas[0];
-  const meta  = PROGRAMS.find(p => p.id === programaId) ?? PROGRAMS[0];
+  const meta  = dynamicPrograms.find(p => p.id === programaId) ?? dynamicPrograms[0];
   const coberturaPct   = skills?.cobertura_pct ?? 0;
   const brechaPct      = skills ? 100 - coberturaPct : 0;
   // Use the backend-aggregated count over ALL matches (not the truncated top-30 sample).

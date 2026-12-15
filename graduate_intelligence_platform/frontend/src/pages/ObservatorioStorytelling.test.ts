@@ -2,7 +2,7 @@
  * Tests for the nivel segmentation pure functions in ObservatorioStorytelling.
  */
 import { describe, it, expect } from 'vitest';
-import { PROGRAMS, nivelForId, firstProgramOfNivel, NivelPrograma } from './ObservatorioStorytelling';
+import { PROGRAMS, nivelForId, firstProgramOfNivel, mergeCatalog, NivelPrograma, ProgramEntry } from './ObservatorioStorytelling';
 
 describe('PROGRAMS constant', () => {
   it('every program has a nivel field', () => {
@@ -69,6 +69,185 @@ describe('firstProgramOfNivel', () => {
     const prog = PROGRAMS.find(p => p.id === id);
     expect(prog).toBeDefined();
     expect(prog!.nivel).toBe('especializacion');
+  });
+});
+
+describe('nivelForId with dynamic list', () => {
+  it('uses provided programs list instead of default PROGRAMS', () => {
+    const customPrograms: ProgramEntry[] = [
+      { id: 999, nivel: 'pregrado', label: 'API-only Pregrado', nombre: 'API-only Pregrado', creditos: null, duracion: null, periodicidad: null },
+    ];
+    expect(nivelForId(999, customPrograms)).toBe('pregrado');
+    // Not in PROGRAMS, falls back to especializacion when no list given
+    expect(nivelForId(999)).toBe('especializacion');
+  });
+});
+
+describe('firstProgramOfNivel with dynamic list', () => {
+  it('returns id from provided list', () => {
+    const customPrograms: ProgramEntry[] = [
+      { id: 999, nivel: 'pregrado', label: 'API-only Pregrado', nombre: 'API-only Pregrado', creditos: null, duracion: null, periodicidad: null },
+      { id: 998, nivel: 'especializacion', label: 'API-only Esp', nombre: 'API-only Esp', creditos: null, duracion: null, periodicidad: null },
+    ];
+    expect(firstProgramOfNivel('pregrado', customPrograms)).toBe(999);
+    expect(firstProgramOfNivel('especializacion', customPrograms)).toBe(998);
+  });
+});
+
+describe('mergeCatalog', () => {
+  const knownId = PROGRAMS[0].id; // first static program
+
+  it('preserves label, creditos, duracion, periodicidad for known IDs from PROGRAMS', () => {
+    const staticEntry = PROGRAMS[0];
+    const apiRows = [
+      {
+        id: staticEntry.id,
+        label: 'API label (should be ignored)',
+        nombre: 'API nombre (should be ignored)',
+        nivel: 'especializacion' as const,
+        creditos: null,
+        duracion: null,
+        periodicidad: null,
+      },
+    ];
+    const merged = mergeCatalog(apiRows);
+    const found = merged.find(p => p.id === staticEntry.id);
+    expect(found).toBeDefined();
+    expect(found!.label).toBe(staticEntry.label);
+    expect(found!.creditos).toBe(staticEntry.creditos);
+    expect(found!.duracion).toBe(staticEntry.duracion);
+    expect(found!.periodicidad).toBe(staticEntry.periodicidad);
+  });
+
+  it('strips "Pregrado en " prefix for API-only programs', () => {
+    const apiRows = [
+      {
+        id: 9001,
+        label: 'Pregrado en Ingeniería de Sistemas',
+        nombre: 'Pregrado en Ingeniería de Sistemas',
+        nivel: 'pregrado' as const,
+        creditos: null,
+        duracion: null,
+        periodicidad: null,
+      },
+    ];
+    const merged = mergeCatalog(apiRows);
+    const found = merged.find(p => p.id === 9001);
+    expect(found).toBeDefined();
+    expect(found!.label).toBe('Ingeniería de Sistemas');
+  });
+
+  it('strips "Especialización en " prefix for API-only programs', () => {
+    const apiRows = [
+      {
+        id: 9002,
+        label: 'Especialización en Gerencia de Proyectos',
+        nombre: 'Especialización en Gerencia de Proyectos',
+        nivel: 'especializacion' as const,
+        creditos: null,
+        duracion: null,
+        periodicidad: null,
+      },
+    ];
+    const merged = mergeCatalog(apiRows);
+    const found = merged.find(p => p.id === 9002);
+    expect(found!.label).toBe('Gerencia de Proyectos');
+  });
+
+  it('assigns correct nivel from API for API-only programs', () => {
+    const apiRows = [
+      {
+        id: 9003,
+        label: 'Pregrado en Algo',
+        nombre: 'Pregrado en Algo',
+        nivel: 'pregrado' as const,
+        creditos: null,
+        duracion: null,
+        periodicidad: null,
+      },
+    ];
+    const merged = mergeCatalog(apiRows);
+    const found = merged.find(p => p.id === 9003);
+    expect(found!.nivel).toBe('pregrado');
+  });
+
+  it('sets null creditos/duracion/periodicidad for API-only programs', () => {
+    const apiRows = [
+      {
+        id: 9004,
+        label: 'API Program',
+        nombre: 'API Program',
+        nivel: 'especializacion' as const,
+        creditos: null,
+        duracion: null,
+        periodicidad: null,
+      },
+    ];
+    const merged = mergeCatalog(apiRows);
+    const found = merged.find(p => p.id === 9004);
+    expect(found!.creditos).toBeNull();
+    expect(found!.duracion).toBeNull();
+    expect(found!.periodicidad).toBeNull();
+  });
+
+  it('includes static programs not returned by API', () => {
+    // Pass only one API row (not covering all PROGRAMS)
+    const apiRows = [
+      {
+        id: knownId,
+        label: 'whatever',
+        nombre: 'whatever',
+        nivel: 'especializacion' as const,
+        creditos: null,
+        duracion: null,
+        periodicidad: null,
+      },
+    ];
+    const merged = mergeCatalog(apiRows);
+    // All static programs should still be present
+    for (const p of PROGRAMS) {
+      expect(merged.some(m => m.id === p.id)).toBe(true);
+    }
+  });
+
+  it('merged list works with nivelForId and firstProgramOfNivel', () => {
+    const apiRows = [
+      {
+        id: 9005,
+        label: 'Pregrado en Nutrición',
+        nombre: 'Pregrado en Nutrición',
+        nivel: 'pregrado' as const,
+        creditos: null,
+        duracion: null,
+        periodicidad: null,
+      },
+    ];
+    const merged = mergeCatalog(apiRows);
+    expect(nivelForId(9005, merged)).toBe('pregrado');
+    expect(firstProgramOfNivel('pregrado', merged)).toBeDefined();
+  });
+
+  it('deep link with API-only ID resolves using merged list', () => {
+    // Simulate: ?program=9006 arrives; program exists only in API
+    const apiOnlyId = 9006;
+    const apiRows = [
+      {
+        id: apiOnlyId,
+        label: 'Especialización en Telemedicina',
+        nombre: 'Especialización en Telemedicina',
+        nivel: 'especializacion' as const,
+        creditos: null,
+        duracion: null,
+        periodicidad: null,
+      },
+    ];
+    const merged = mergeCatalog(apiRows);
+    // After catalog loads, component looks for urlParamId in merged list
+    const found = merged.find(p => p.id === apiOnlyId);
+    expect(found).toBeDefined();
+    expect(found!.nivel).toBe('especializacion');
+    // nivelForId also works
+    expect(nivelForId(apiOnlyId, merged)).toBe('especializacion');
   });
 });
 
