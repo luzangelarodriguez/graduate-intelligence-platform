@@ -260,3 +260,51 @@ class TestApplyRequiresCargar:
         # Commit should have been called
         mock_conn.commit.assert_called_once()
         mock_conn.rollback.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Static checks: workflow YAML and sys.path independence
+# ---------------------------------------------------------------------------
+
+class TestWorkflowAndSysPath:
+    """Static checks for migrar-manual.yml and aplicar_migracion.py portability."""
+
+    def _workflow_path(self) -> "Path":
+        from pathlib import Path
+        return Path(__file__).parent.parent.parent / ".github" / "workflows" / "migrar-manual.yml"
+
+    def _script_path(self) -> "Path":
+        from pathlib import Path
+        return Path(__file__).parent.parent.parent / "scripts" / "ingesta" / "aplicar_migracion.py"
+
+    def test_workflow_contains_pipefail(self):
+        """migrar-manual.yml must contain 'pipefail' to propagate script exit codes through pipes."""
+        content = self._workflow_path().read_text()
+        assert "pipefail" in content, "migrar-manual.yml must set pipefail in the execution step"
+
+    def test_workflow_contains_pythonpath(self):
+        """migrar-manual.yml must set PYTHONPATH so backend imports work in CI."""
+        content = self._workflow_path().read_text()
+        assert "PYTHONPATH" in content, "migrar-manual.yml must set PYTHONPATH: ${{ github.workspace }}"
+
+    def test_script_has_syspath_insert_using_file(self):
+        """aplicar_migracion.py must insert repo root using __file__, not cwd."""
+        content = self._script_path().read_text()
+        assert "sys.path.insert" in content, "script must call sys.path.insert"
+        assert "__file__" in content, "sys.path.insert must use __file__ (not cwd-relative)"
+
+    def test_script_no_modulenotfounderror_for_backend_from_other_cwd(self, tmp_path):
+        """Running aplicar_migracion.py from a different cwd must not raise 'No module named backend'."""
+        import subprocess
+        script = str(self._script_path())
+        result = subprocess.run(
+            [sys.executable, script, "--help"],
+            capture_output=True,
+            text=True,
+            cwd=str(tmp_path),  # run from an unrelated directory
+        )
+        combined = result.stdout + result.stderr
+        assert "No module named 'backend'" not in combined, (
+            "Script raised ModuleNotFoundError for 'backend' when run from an external cwd.\n"
+            f"stderr: {result.stderr}"
+        )
