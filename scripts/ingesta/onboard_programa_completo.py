@@ -309,10 +309,20 @@ def _ensure_storage_dir(micro_path: Path) -> bool:
     return False
 
 
-def load_microcurriculos_for_path(micro_path: Path, program_id: int | None, dry_run: bool) -> list[dict]:
+def load_microcurriculos_for_path(
+    micro_path: Path,
+    program_id: int | None,
+    dry_run: bool,
+    program_name: str = "",
+    guard: int = GUARD_MAX_ROWS_DEFAULT,
+) -> dict:
     """
-    Parse .docx files in micro_path using discover_all, filtered to program directory.
-    Returns list of parsed records.
+    Parse .docx files in micro_path and, in apply mode, insert them into microcurriculos.
+
+    Returns a dict with:
+      - records: list of parsed dicts
+      - inserted: int (0 in dry-run)
+      - skipped: int (already existed)
     """
     orig_cwd = os.getcwd()
     try:
@@ -325,11 +335,63 @@ def load_microcurriculos_for_path(micro_path: Path, program_id: int | None, dry_
         os.chdir(orig_cwd)
 
     if dry_run or program_id is None:
-        return records
+        return {"records": records, "inserted": 0, "skipped": 0}
 
-    # apply: insert via load_microcurriculos execute path
-    # We rely on the existing DB function; just return records for reporting
-    return records
+    # apply: insert each record using the existing helper (no insert_skills)
+    conn = _connect(readonly=False)
+    try:
+        existing_hashes = lm.fetch_existing_hashes(conn)
+
+        # Count existing rows for this specialization (pre-insert baseline)
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) FROM microcurriculos WHERE specialization_id = %s",
+                (program_id,),
+            )
+            row = cur.fetchone()
+            pre_count = (row["count"] if row else 0) if isinstance(row, dict) else (row[0] if row else 0)
+
+        to_insert = [r for r in records if r.get("document_hash") not in existing_hashes]
+        skipped = len(records) - len(to_insert)
+
+        if len(to_insert) > guard:
+            conn.rollback()
+            raise RuntimeError(
+                f"GUARD: {len(to_insert)} filas a insertar > GUARD_MAX_ROWS={guard}. Abortando."
+            )
+
+        inserted = 0
+        for rec in to_insert:
+            micro_id = lm.insert_record(conn, rec, program_id, program_name or None)
+            if micro_id:
+                inserted += 1
+
+        # Verify the count matches
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) FROM microcurriculos WHERE specialization_id = %s",
+                (program_id,),
+            )
+            row = cur.fetchone()
+            post_count = (row["count"] if row else 0) if isinstance(row, dict) else (row[0] if row else 0)
+
+        expected_post = pre_count + inserted
+        if post_count != expected_post:
+            conn.rollback()
+            raise RuntimeError(
+                f"Verificación fallida: esperadas {expected_post} filas "
+                f"(pre={pre_count} + inserted={inserted}), encontradas {post_count}. Rollback."
+            )
+
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        conn.close()
+        raise
+    else:
+        conn.close()
+
+    return {"records": records, "inserted": inserted, "skipped": skipped}
 
 
 # ---------------------------------------------------------------------------
@@ -573,18 +635,25 @@ def main() -> None:
     # ── Step 3: load microcurrículos ──────────────────────────────────────────
     print(f"\n[3/7] Cargar microcurrículos desde {micro_path}...")
     already_existed = _ensure_storage_dir(micro_path)
+    result: dict = {"records": [], "inserted": 0, "skipped": 0}
     if not already_existed:
         print(f"  Carpeta creada: {micro_path}")
         print("  Coloca los .docx en esa carpeta y vuelve a lanzar el onboarding.")
         records: list = []
     else:
-        records = load_microcurriculos_for_path(micro_path, program_id, dry_run)
+        result = load_microcurriculos_for_path(
+            micro_path, program_id, dry_run,
+            program_name=program_name, guard=guard,
+        )
+        records = result["records"]
 
     n_asigs = len(records)
     if dry_run:
         print(f"  dry-run: se cargarían {n_asigs} asignaturas (sin escribir en BD).")
     else:
-        print(f"  Cargadas {n_asigs} asignaturas.")
+        n_inserted = result.get("inserted", 0)
+        n_skipped = result.get("skipped", 0)
+        print(f"  Insertadas {n_inserted} asignaturas nuevas, {n_skipped} ya existían.")
 
     if not dry_run and records:
         backup_path = _write_backup(
@@ -594,8 +663,8 @@ def main() -> None:
         )
         print(f"  Backup: {backup_path}")
 
-    # Guard check
-    if n_asigs > guard:
+    # Guard check (dry-run; apply path already enforces inside the function)
+    if dry_run and n_asigs > guard:
         print(f"ERROR: {n_asigs} asignaturas > GUARD_MAX_ROWS={guard}. Abortando.", file=sys.stderr)
         sys.exit(1)
 

@@ -215,8 +215,10 @@ def _norm(text: Any) -> str:
 
 
 def _norm_asig(name: str) -> str:
-    """Lowercase, strip accents — for asignatura matching."""
-    s = unicodedata.normalize("NFD", name.lower().strip())
+    """Lowercase, strip accents and Unicode format chars (Cf, e.g. \\u202c) — for asignatura matching."""
+    # Strip Unicode Cf characters (e.g. ‬ RIGHT-TO-LEFT POP, invisible in .docx names)
+    s = "".join(c for c in name if unicodedata.category(c) != "Cf")
+    s = unicodedata.normalize("NFD", s.lower().strip())
     s = "".join(c for c in s if unicodedata.category(c) != "Mn")
     s = s.rstrip(".,;")
     return " ".join(s.split())
