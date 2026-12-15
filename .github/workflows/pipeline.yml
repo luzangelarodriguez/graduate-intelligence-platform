@@ -1,9 +1,6 @@
 name: Ingesta y Matching Pipeline
 
 on:
-  push:
-    paths:
-      - 'storage/test_microcurriculos/**'
   workflow_dispatch:
     inputs:
       program_id:
@@ -13,6 +10,9 @@ on:
         description: 'Steps to run'
         required: false
         default: 'microcurriculos,matching'
+      confirmar:
+        description: 'Escribe CARGAR para habilitar escritura en base de datos'
+        required: false
 
 permissions:
   contents: read
@@ -45,16 +45,20 @@ jobs:
           echo "Secret OK"
 
       - name: Load microcurriculums
+        if: github.event.inputs.confirmar == 'CARGAR'
         env:
           RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+          PROGRAM_ID: ${{ github.event.inputs.program_id }}
         run: python scripts/load_microcurriculo_excel.py --execute --yes
 
       - name: Run matching
+        if: github.event.inputs.confirmar == 'CARGAR'
         env:
           RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+          PROGRAM_ID: ${{ github.event.inputs.program_id }}
         run: |
-          if [ -n "${{ inputs.program_id }}" ]; then
-            python scripts/run_semantic_matching.py --persist --min-score 40 --program-id ${{ inputs.program_id }}
+          if [ -n "$PROGRAM_ID" ]; then
+            python scripts/run_semantic_matching.py --persist --min-score 40 --program-id "$PROGRAM_ID"
           else
             python scripts/run_semantic_matching.py --persist --min-score 40
           fi
