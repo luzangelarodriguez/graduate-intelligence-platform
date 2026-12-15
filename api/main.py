@@ -762,7 +762,7 @@ def get_programs_catalog() -> list[dict[str, Any]]:
             WHERE EXISTS (
                 SELECT 1 FROM ml_program_job_matches m WHERE m.especializacion_id = e.id
             ) OR EXISTS (
-                SELECT 1 FROM microcurriculos mc WHERE mc.especializacion_id = e.id
+                SELECT 1 FROM microcurriculos mc WHERE mc.specialization_id = e.id
             )
         """
         try:
@@ -782,12 +782,15 @@ def get_programs_catalog() -> list[dict[str, Any]]:
             )
         except Exception as col_exc:
             # Graceful degradation: nivel_tipo column may not exist yet (migration 038 pending).
-            # Return 'especializacion' as default so the endpoint never returns 500.
-            logger.warning(
-                "get_programs_catalog: nivel_tipo not available (migration 038 pending), "
-                "falling back to 'especializacion': %s",
-                col_exc,
-            )
+            # Any other column error is logged at ERROR level so it is visible in production.
+            msg = str(col_exc)
+            if "nivel_tipo" in msg or "column" in msg.lower():
+                logger.error(
+                    "get_programs_catalog: query failed — verify column names against DDL: %s",
+                    col_exc,
+                )
+            else:
+                logger.error("get_programs_catalog: unexpected error in primary query: %s", col_exc)
             rows = fetch_all(
                 f"""
                 SELECT
