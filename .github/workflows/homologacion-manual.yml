@@ -25,6 +25,11 @@ on:
         required: false
         default: true
         type: boolean
+      rerun:
+        description: "Reprocesar también jobs ya clasificados (estado 'auto') — útil tras añadir nuevos perfiles (default FALSE)"
+        required: false
+        default: false
+        type: boolean
 
 # Una sola corrida a la vez; una nueva espera a que termine la anterior.
 # cancel-in-progress: false para no interrumpir una escritura activa.
@@ -40,6 +45,7 @@ jobs:
       PYTHONUNBUFFERED: "1"
       HOM_APPLY_MIGRATION: ${{ github.event.inputs.apply_migration }}
       HOM_DRY_RUN:         ${{ github.event.inputs.dry_run }}
+      HOM_RERUN:           ${{ github.event.inputs.rerun }}
 
     steps:
       - name: Checkout
@@ -109,15 +115,19 @@ jobs:
           else
             ARGS+=(--yes)
           fi
+          if [ "$HOM_RERUN" = "true" ]; then
+            ARGS+=(--rerun)
+          fi
 
           echo "=== Homologación config ==="
           echo "  apply_migration : $HOM_APPLY_MIGRATION"
           echo "  dry_run         : $HOM_DRY_RUN"
+          echo "  rerun           : $HOM_RERUN"
           echo "==========================="
 
           # Note: --apply-migrations is handled by the dedicated step above when
           # apply_migration=true && dry_run=false, so we do not pass it here.
-          python scripts/run_job_homologation.py "${ARGS[@]}" \
+          PYTHONPATH="${GITHUB_WORKSPACE}" python scripts/run_job_homologation.py "${ARGS[@]}" \
             2>&1 | tee /tmp/homologacion_output.txt
 
           # Verificar coherencia del modo reportado.
