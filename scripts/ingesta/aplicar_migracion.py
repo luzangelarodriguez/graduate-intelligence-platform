@@ -135,8 +135,7 @@ def dry_run(sql_file: Path) -> None:
                 print("Estado actual: columna nivel_tipo NO existe todavía")
             print()
 
-            # Count total rows in especializaciones (use SAVEPOINT for optional query)
-            conn.set_session(readonly=True)  # already set, harmless
+            # Count total rows in especializaciones
             cur.execute("SELECT COUNT(*) AS total FROM especializaciones")
             count_row = cur.fetchone()
             total = count_row["total"] if count_row else 0
