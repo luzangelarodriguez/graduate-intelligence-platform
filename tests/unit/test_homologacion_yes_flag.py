@@ -90,8 +90,7 @@ class TestLiveModeNoYesNoTty(unittest.TestCase):
         import scripts.run_job_homologation as mod
         importlib.reload(mod)
 
-        fake_row = {"job_id": 1, "title": "Analista", "perfil_id": 1,
-                    "perfil_id_actual": None, "confianza": 0.95}
+        fake_row = {"job_id": 1, "title": "Analista", "perfil_id": 1, "confianza": 0.95}
         fake_perfil = {"id": 1, "nombre": "Analista de Datos"}
 
         mock_cur = MagicMock()
@@ -125,8 +124,7 @@ class TestLiveModeNoYesNoTty(unittest.TestCase):
         import scripts.run_job_homologation as mod
         importlib.reload(mod)
 
-        fake_row = {"job_id": 1, "title": "Analista", "perfil_id": 1,
-                    "perfil_id_actual": None, "confianza": 0.95}
+        fake_row = {"job_id": 1, "title": "Analista", "perfil_id": 1, "confianza": 0.95}
         fake_perfil = {"id": 1, "nombre": "Analista de Datos"}
 
         mock_cur = MagicMock()
@@ -162,8 +160,7 @@ class TestDryRunMode(unittest.TestCase):
         import scripts.run_job_homologation as mod
         importlib.reload(mod)
 
-        fake_row = {"job_id": 1, "title": "Analista", "perfil_id": 1,
-                    "perfil_id_actual": None, "confianza": 0.95}
+        fake_row = {"job_id": 1, "title": "Analista", "perfil_id": 1, "confianza": 0.95}
         fake_perfil = {"id": 1, "nombre": "Analista de Datos"}
 
         mock_cur = MagicMock()
@@ -218,8 +215,7 @@ class TestDryRunMode(unittest.TestCase):
         import scripts.run_job_homologation as mod
         importlib.reload(mod)
 
-        fake_row = {"job_id": 1, "title": "Analista", "perfil_id": 1,
-                    "perfil_id_actual": None, "confianza": 0.95}
+        fake_row = {"job_id": 1, "title": "Analista", "perfil_id": 1, "confianza": 0.95}
         fake_perfil = {"id": 1, "nombre": "Analista de Datos"}
 
         mock_cur = MagicMock()

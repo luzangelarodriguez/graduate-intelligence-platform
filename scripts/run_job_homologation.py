@@ -204,18 +204,19 @@ def run(*, dry_run: bool, rerun: bool, limit: int | None, yes: bool = False,
 
             job_ids = [r["job_id"] for r in rows]
 
-            # Resumen por perfil — separar NULL→perfil (nuevos) de perfil→OTRO (conflictos)
+            # Resumen por perfil — separar NULL→perfil (nuevos) de perfil→OTRO (conflictos).
+            # Usa .get() para tolerar filas sin perfil_id_actual (tratadas como NULL).
             from collections import Counter
-            nuevos = [r for r in rows if r["perfil_id_actual"] is None]
-            cambios = [r for r in rows if r["perfil_id_actual"] is not None
-                       and r["perfil_id_actual"] != r["perfil_id"]]
-            sin_cambio = [r for r in rows if r["perfil_id_actual"] is not None
-                          and r["perfil_id_actual"] == r["perfil_id"]]
+            nuevos = [r for r in rows if r.get("perfil_id_actual") is None]
+            cambios = [r for r in rows if r.get("perfil_id_actual") is not None
+                       and r.get("perfil_id_actual") != r["perfil_id"]]
+            sin_cambio = [r for r in rows if r.get("perfil_id_actual") is not None
+                          and r.get("perfil_id_actual") == r["perfil_id"]]
             perfil_counts: Counter = Counter(r["perfil_id"] for r in rows)
 
             all_perfil_ids = list(
                 set(perfil_counts.keys())
-                | {r["perfil_id_actual"] for r in cambios if r["perfil_id_actual"]}
+                | {r.get("perfil_id_actual") for r in cambios if r.get("perfil_id_actual")}
             )
             cur.execute(
                 "SELECT id, nombre FROM public.occupational_profiles WHERE id = ANY(%s)",
@@ -234,7 +235,8 @@ def run(*, dry_run: bool, rerun: bool, limit: int | None, yes: bool = False,
             if cambios:
                 logger.info("  ── Detalle de cambios de perfil ──────────────────")
                 for r in cambios:
-                    anterior = nombres.get(r["perfil_id_actual"], f"id={r['perfil_id_actual']}")
+                    pid_ant = r.get("perfil_id_actual")
+                    anterior = nombres.get(pid_ant, f"id={pid_ant}")
                     nuevo_p = nombres.get(r["perfil_id"], f"id={r['perfil_id']}")
                     logger.info(
                         "    job_id=%-8s  '%s'  %s → %s",

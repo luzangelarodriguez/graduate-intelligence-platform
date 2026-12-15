@@ -175,6 +175,26 @@ class TestScriptRerunLogging:
                 assert any("Perfil Anterior" in c or "cambio de perfil" in c.lower()
                            for c in calls), f"No conflict log found in: {calls}"
 
+    def test_rows_without_perfil_id_actual_key_treated_as_null(self):
+        """Rows missing perfil_id_actual (old SQL schema) must not raise KeyError."""
+        import scripts.run_job_homologation as mod
+
+        # Rows WITHOUT perfil_id_actual key — simulates old cursor output
+        rows = [
+            {"job_id": 1, "title": "Analista", "perfil_id": 10, "confianza": 0.9},
+        ]
+        nombres_rows = [{"id": 10, "nombre": "Perfil A"}]
+        conn = MagicMock()
+        cur = MagicMock()
+        cur.__enter__ = lambda s: s
+        cur.__exit__ = MagicMock(return_value=False)
+        cur.fetchall.side_effect = [rows, nombres_rows]
+        conn.cursor.return_value = cur
+
+        with patch.object(mod, "_connect", return_value=conn):
+            # Must not raise KeyError
+            mod.run(dry_run=True, rerun=False, limit=None)
+
     def test_null_to_perfil_counted_separately(self):
         """NULL→perfil and perfil→perfil counts are logged distinctly."""
         import scripts.run_job_homologation as mod
