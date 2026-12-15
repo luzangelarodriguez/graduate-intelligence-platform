@@ -1,0 +1,119 @@
+name: Migrar BD 039 — Administración de Empresas (manual)
+
+# Aplica la migración 039 (perfiles ocupacionales para Administración de Empresas)
+# en Railway de forma controlada.
+#
+# CÓMO APLICAR LA MIGRACIÓN 039:
+#   1. Ve a Actions → "Migrar BD 039 — Administración de Empresas (manual)" → Run workflow.
+#   2. Deja `dry_run` en true para verificar sin cambios.
+#   3. Para aplicar: escribe CARGAR en el campo `confirmar`.
+#
+# El script usado es:
+#   scripts/ingesta/aplicar_migracion.py
+# El archivo SQL es:
+#   database/migrations/039_occupational_profiles_administracion.sql
+#
+# Para aplicar desde línea de comandos en local:
+#   python scripts/ingesta/aplicar_migracion.py \
+#       database/migrations/039_occupational_profiles_administracion.sql
+#   # con --apply CARGAR para aplicar
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmar:
+        description: 'Escribe CARGAR para aplicar; cualquier otro valor ejecuta dry-run'
+        required: false
+        default: ''
+      dry_run:
+        description: 'dry_run=true muestra el plan sin aplicar (default: true)'
+        required: false
+        default: 'true'
+
+permissions:
+  contents: read
+
+jobs:
+  migrar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          pip install psycopg2-binary python-dotenv
+
+      - name: Verificar secreto
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+        run: |
+          if [ -z "$RAILWAY_DATABASE_URL" ]; then
+            echo "ERROR: RAILWAY_DATABASE_URL no configurado"
+            exit 1
+          fi
+          echo "Secreto OK"
+
+      - name: Ejecutar migración 039 (dry-run o apply)
+        id: migracion
+        shell: bash
+        env:
+          RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+          PYTHONPATH: ${{ github.workspace }}
+          INPUT_CONFIRMAR: ${{ github.event.inputs.confirmar }}
+        run: |
+          set -o pipefail
+          if [ "$INPUT_CONFIRMAR" = "CARGAR" ]; then
+            echo "MODO: APPLY (confirmar=CARGAR)"
+            python scripts/ingesta/aplicar_migracion.py \
+              database/migrations/039_occupational_profiles_administracion.sql \
+              --apply CARGAR 2>&1 | tee /tmp/migracion_output.txt
+          else
+            echo "MODO: DRY-RUN (confirmar != CARGAR)"
+            python scripts/ingesta/aplicar_migracion.py \
+              database/migrations/039_occupational_profiles_administracion.sql \
+              2>&1 | tee /tmp/migracion_output.txt
+          fi
+
+      - name: Verificar salida del script
+        env:
+          INPUT_CONFIRMAR: ${{ github.event.inputs.confirmar }}
+        run: |
+          if grep -q "Traceback" /tmp/migracion_output.txt || grep -q "^ERROR" /tmp/migracion_output.txt; then
+            echo "ERROR: la salida del script contiene errores"
+            cat /tmp/migracion_output.txt
+            exit 1
+          fi
+          if [ "$INPUT_CONFIRMAR" = "CARGAR" ]; then
+            if ! grep -q "COMMIT exitoso" /tmp/migracion_output.txt; then
+              echo "ERROR: modo apply no encontró confirmación de commit exitoso"
+              cat /tmp/migracion_output.txt
+              exit 1
+            fi
+            echo "OK: commit exitoso confirmado"
+          else
+            if ! grep -q "Dry-run completado" /tmp/migracion_output.txt; then
+              echo "ERROR: modo dry-run no encontró 'Dry-run completado'"
+              cat /tmp/migracion_output.txt
+              exit 1
+            fi
+            echo "OK: Dry-run completado confirmado"
+          fi
+
+      - name: Resumen
+        env:
+          INPUT_CONFIRMAR: ${{ github.event.inputs.confirmar }}
+        run: |
+          if [ "$INPUT_CONFIRMAR" = "CARGAR" ]; then
+            echo "Migración 039 aplicada: 25 perfiles ocupacionales para Administración de Empresas (specialization_id=151)."
+          else
+            echo "DRY-RUN completado. Para aplicar, ejecuta con confirmar=CARGAR."
+          fi
