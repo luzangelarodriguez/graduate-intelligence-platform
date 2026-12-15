@@ -23,6 +23,7 @@ from scripts.ingesta.onboard_programa_completo import (
     _get_nivel_for_tipo,
     _has_nombre_unique_constraint,
     get_or_create_program,
+    load_microcurriculos_for_path,
     validate_domain,
     validate_inputs,
     validate_micro_dir,
@@ -467,3 +468,158 @@ class TestConnect:
             mock_connect.return_value = mock_conn
             _connect(readonly=False)
             mock_conn.set_session.assert_called_once_with(readonly=False)
+
+
+# ---------------------------------------------------------------------------
+# load_microcurriculos_for_path — insert, idempotence, dry-run, guard, rollback
+# These tests patch at the imported-module level to avoid sys.modules caching.
+# ---------------------------------------------------------------------------
+
+_FAKE_RECORDS = [
+    {
+        "document_hash": "aaa",
+        "programa": "Prog",
+        "asignatura": "Asig A",
+        "source_document": "a.docx",
+        "source_path": "/a",
+        "domain_key": "administracion",
+        "descripcion": "desc",
+        "resultados_text_raw": "",
+        "contenido_tematico": [],
+        "skills": {},
+    },
+    {
+        "document_hash": "bbb",
+        "programa": "Prog",
+        "asignatura": "Asig B",
+        "source_document": "b.docx",
+        "source_path": "/b",
+        "domain_key": "administracion",
+        "descripcion": "desc",
+        "resultados_text_raw": "",
+        "contenido_tematico": [],
+        "skills": {},
+    },
+]
+
+
+def _make_conn_mock(pre_count=0, post_count=2):
+    conn = MagicMock()
+    cur = MagicMock()
+    cur.__enter__ = MagicMock(return_value=cur)
+    cur.__exit__ = MagicMock(return_value=False)
+    cur.fetchone.side_effect = [{"count": pre_count}, {"count": post_count}]
+    conn.cursor.return_value = cur
+    return conn
+
+
+# Import the real module so we can patch its attributes directly.
+import scripts.load_microcurriculos as _real_lm  # noqa: E402
+
+MODULE = "scripts.ingesta.onboard_programa_completo"
+
+
+class TestLoadMicrocurriculosForPath:
+    """Tests for the apply-mode insertion logic using a simulated DB cursor."""
+
+    def test_dry_run_does_not_insert(self, tmp_path):
+        micro_path = tmp_path / "docs"
+        micro_path.mkdir()
+        with patch.object(_real_lm, "discover_all", return_value=_FAKE_RECORDS), \
+             patch.object(_real_lm, "fetch_existing_hashes", return_value=set()), \
+             patch.object(_real_lm, "insert_record", return_value=1), \
+             patch(f"{MODULE}.os.getcwd", return_value=str(tmp_path)), \
+             patch(f"{MODULE}.os.chdir"):
+            result = load_microcurriculos_for_path(micro_path, program_id=151, dry_run=True)
+        assert result["inserted"] == 0
+        assert len(result["records"]) == 2
+
+    def test_apply_inserts_new_records(self, tmp_path):
+        micro_path = tmp_path / "docs"
+        micro_path.mkdir()
+        fake_conn = _make_conn_mock(pre_count=0, post_count=2)
+        with patch.object(_real_lm, "discover_all", return_value=_FAKE_RECORDS), \
+             patch.object(_real_lm, "fetch_existing_hashes", return_value=set()), \
+             patch.object(_real_lm, "insert_record", return_value=1) as mock_insert, \
+             patch(f"{MODULE}.os.getcwd", return_value=str(tmp_path)), \
+             patch(f"{MODULE}.os.chdir"), \
+             patch(f"{MODULE}._connect", return_value=fake_conn):
+            result = load_microcurriculos_for_path(micro_path, program_id=151, dry_run=False)
+        assert result["inserted"] == 2
+        assert result["skipped"] == 0
+        fake_conn.commit.assert_called_once()
+        assert mock_insert.call_count == 2
+
+    def test_apply_idempotent_skips_existing(self, tmp_path):
+        micro_path = tmp_path / "docs"
+        micro_path.mkdir()
+        fake_conn = _make_conn_mock(pre_count=2, post_count=2)
+        with patch.object(_real_lm, "discover_all", return_value=_FAKE_RECORDS), \
+             patch.object(_real_lm, "fetch_existing_hashes", return_value={"aaa", "bbb"}), \
+             patch.object(_real_lm, "insert_record", return_value=1) as mock_insert, \
+             patch(f"{MODULE}.os.getcwd", return_value=str(tmp_path)), \
+             patch(f"{MODULE}.os.chdir"), \
+             patch(f"{MODULE}._connect", return_value=fake_conn):
+            result = load_microcurriculos_for_path(micro_path, program_id=151, dry_run=False)
+        assert result["inserted"] == 0
+        assert result["skipped"] == 2
+        mock_insert.assert_not_called()
+
+    def test_apply_rollback_on_count_mismatch(self, tmp_path):
+        micro_path = tmp_path / "docs"
+        micro_path.mkdir()
+        fake_conn = _make_conn_mock(pre_count=0, post_count=1)  # mismatch: should be 2
+        with patch.object(_real_lm, "discover_all", return_value=_FAKE_RECORDS), \
+             patch.object(_real_lm, "fetch_existing_hashes", return_value=set()), \
+             patch.object(_real_lm, "insert_record", return_value=1), \
+             patch(f"{MODULE}.os.getcwd", return_value=str(tmp_path)), \
+             patch(f"{MODULE}.os.chdir"), \
+             patch(f"{MODULE}._connect", return_value=fake_conn):
+            with pytest.raises(RuntimeError, match="Verificación fallida"):
+                load_microcurriculos_for_path(micro_path, program_id=151, dry_run=False)
+        fake_conn.rollback.assert_called()
+
+    def test_apply_guard_raises_before_insert(self, tmp_path):
+        micro_path = tmp_path / "docs"
+        micro_path.mkdir()
+        fake_conn = _make_conn_mock(pre_count=0, post_count=0)
+        with patch.object(_real_lm, "discover_all", return_value=_FAKE_RECORDS), \
+             patch.object(_real_lm, "fetch_existing_hashes", return_value=set()), \
+             patch.object(_real_lm, "insert_record", return_value=1) as mock_insert, \
+             patch(f"{MODULE}.os.getcwd", return_value=str(tmp_path)), \
+             patch(f"{MODULE}.os.chdir"), \
+             patch(f"{MODULE}._connect", return_value=fake_conn):
+            with pytest.raises(RuntimeError, match="GUARD"):
+                load_microcurriculos_for_path(micro_path, program_id=151, dry_run=False, guard=1)
+        mock_insert.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# _norm_asig — Unicode Cf stripping (‬ and others)
+# ---------------------------------------------------------------------------
+
+class TestNormAsig:
+    def _norm_asig(self, name: str) -> str:
+        from scripts.ingesta.agregar_skills_programa import _norm_asig
+        return _norm_asig(name)
+
+    def test_strips_u202c(self):
+        name = "Gestión Pública y de Responsabilidad Social‬"
+        result = self._norm_asig(name)
+        assert "‬" not in result
+        assert result == self._norm_asig("Gestión Pública y de Responsabilidad Social")
+
+    def test_strips_multiple_cf_chars(self):
+        name = "Mentor‬ mentoring‎"
+        result = self._norm_asig(name)
+        assert "‬" not in result
+        assert "‎" not in result
+
+    def test_newline_collapsed(self):
+        name = "Plan de Marketing\nDigital"
+        result = self._norm_asig(name)
+        assert "\n" not in result
+        assert "plan de marketing digital" == result
+
+    def test_no_change_for_clean_name(self):
+        assert self._norm_asig("Contabilidad Financiera") == "contabilidad financiera"
