@@ -160,13 +160,51 @@ WHERE j.id = best.job_id
 RETURNING j.id
 """
 
+# UPDATE solo-nuevos: igual que _UPDATE_SQL pero con la condición j.perfil_id IS NULL
+# en el WHERE final, de modo que jobs que ya tengan un perfil asignado no se toquen,
+# aunque aparezcan en la simulación como candidatos con un perfil distinto.
+_UPDATE_SQL_SOLO_NUEVOS = """
+UPDATE public.jobs AS j
+SET
+    perfil_id              = best.perfil_id,
+    homologacion_estado    = 'auto',
+    homologacion_confianza = best.confianza,
+    updated_at             = now()
+FROM (
+    SELECT DISTINCT ON (j2.id)
+        j2.id         AS job_id,
+        jpm.perfil_id,
+        jpm.confianza
+    FROM public.jobs j2
+    JOIN public.job_profile_mappings jpm
+        ON j2.title ILIKE jpm.patron
+       AND jpm.activo = TRUE
+    JOIN public.occupational_profiles op
+        ON op.id = jpm.perfil_id
+       AND op.activo = TRUE
+    WHERE j2.homologacion_estado = ANY(%(estados)s)
+      AND j2.activo = TRUE
+      {limit_clause}
+    ORDER BY j2.id, jpm.confianza DESC, jpm.id ASC
+) AS best
+WHERE j.id = best.job_id
+  AND j.perfil_id IS NULL
+RETURNING j.id
+"""
+
 
 # ---------------------------------------------------------------------------
 # Core
 # ---------------------------------------------------------------------------
 
-def run(*, dry_run: bool, rerun: bool, limit: int | None, yes: bool = False,
-        apply_migrations: bool = False) -> None:
+def run(*, dry_run: bool, rerun: bool, solo_nuevos: bool = False, limit: int | None,
+        yes: bool = False, apply_migrations: bool = False) -> None:
+    if solo_nuevos and not rerun:
+        logger.error("--solo-nuevos requiere --rerun (sin --rerun no hay jobs 'auto' en scope).")
+        sys.exit(1)
+
+    if solo_nuevos:
+        logger.info("Modo: solo nuevos — solo se actualizarán jobs con perfil_id IS NULL")
     if rerun:
         logger.info("Rerun: true — se reprocesarán también jobs en estado 'auto' (ya clasificados)")
     else:
@@ -225,14 +263,24 @@ def run(*, dry_run: bool, rerun: bool, limit: int | None, yes: bool = False,
             nombres = {r["id"]: r["nombre"] for r in cur.fetchall()}
 
             logger.info("── Plan de homologación ─────────────────────────────")
-            logger.info("  Jobs a actualizar : %d", total)
-            logger.info("  Nuevos (NULL → perfil)   : %d", len(nuevos))
-            logger.info("  Ya clasificados (sin cambio): %d", len(sin_cambio))
-            logger.info("  Cambio de perfil (conflictos posibles): %d", len(cambios))
+            if solo_nuevos:
+                logger.info("  Modo: solo nuevos")
+                logger.info("  Jobs que se ACTUALIZARÁN (perfil_id IS NULL): %d", len(nuevos))
+                logger.info("  Jobs OMITIDOS (ya tienen perfil, --solo-nuevos activo): %d",
+                            len(cambios) + len(sin_cambio))
+                if cambios:
+                    logger.info("  — de los omitidos, %d tendrían cambio de perfil", len(cambios))
+            else:
+                logger.info("  Jobs a actualizar : %d", total)
+                logger.info("  Nuevos (NULL → perfil)   : %d", len(nuevos))
+                logger.info("  Ya clasificados (sin cambio): %d", len(sin_cambio))
+                logger.info("  Cambio de perfil (conflictos posibles): %d", len(cambios))
             logger.info("  Distribución por perfil de destino:")
-            for pid, cnt in sorted(perfil_counts.items(), key=lambda x: -x[1]):
+            rows_en_scope = nuevos if solo_nuevos else rows
+            scope_counts: Counter = Counter(r["perfil_id"] for r in rows_en_scope)
+            for pid, cnt in sorted(scope_counts.items(), key=lambda x: -x[1]):
                 logger.info("    %-45s  %d jobs", nombres.get(pid, f"id={pid}"), cnt)
-            if cambios:
+            if not solo_nuevos and cambios:
                 logger.info("  ── Detalle de cambios de perfil ──────────────────")
                 for r in cambios:
                     pid_ant = r.get("perfil_id_actual")
@@ -250,6 +298,7 @@ def run(*, dry_run: bool, rerun: bool, limit: int | None, yes: bool = False,
                 return
 
             # ── 2. Confirmación interactiva ────────────────────────────────
+            expected_updates = len(nuevos) if solo_nuevos else total
             if not yes:
                 if not sys.stdin.isatty():
                     logger.error(
@@ -258,7 +307,7 @@ def run(*, dry_run: bool, rerun: bool, limit: int | None, yes: bool = False,
                     )
                     sys.exit(1)
                 respuesta = input(
-                    f"\n¿Confirmas actualizar {total} jobs en producción? "
+                    f"\n¿Confirmas actualizar {expected_updates} jobs en producción? "
                     "Escribe 'si' para continuar: "
                 ).strip().lower()
                 if respuesta != "si":
@@ -268,21 +317,34 @@ def run(*, dry_run: bool, rerun: bool, limit: int | None, yes: bool = False,
 
             logger.info("Mode: live")
 
-            # ── 3. Backup de filas afectadas ───────────────────────────────
+            # ── 3. Backup de filas que se tocarán ─────────────────────────
             fecha = datetime.now().strftime("%Y%m%d_%H%M%S")
             backup_table = f"backup_homologacion_{fecha}"
+            backup_ids = [r["job_id"] for r in nuevos] if solo_nuevos else job_ids
             cur.execute(
                 _BACKUP_SQL.format(backup_table=backup_table),
-                {"ids": job_ids},
+                {"ids": backup_ids},
             )
-            logger.info("Backup creado: public.%s (%d filas)", backup_table, total)
+            logger.info("Backup creado: public.%s (%d filas)", backup_table, len(backup_ids))
 
             # ── 4. UPDATE real ─────────────────────────────────────────────
+            sql_update = _UPDATE_SQL_SOLO_NUEVOS if solo_nuevos else _UPDATE_SQL
             cur.execute(
-                _UPDATE_SQL.format(limit_clause=limit_subquery_upd),
+                sql_update.format(limit_clause=limit_subquery_upd),
                 {"estados": estados},
             )
             updated_ids = [r["id"] for r in cur.fetchall()]
+
+            # ── 5. Verificación antes del commit ───────────────────────────
+            if len(updated_ids) != expected_updates:
+                conn.rollback()
+                logger.error(
+                    "Verificación fallida: se esperaban %d actualizaciones, "
+                    "se produjeron %d. Rollback aplicado.",
+                    expected_updates, len(updated_ids),
+                )
+                sys.exit(1)
+
             conn.commit()
             logger.info(
                 "✓ %d jobs actualizados a homologacion_estado='auto'. "
@@ -318,6 +380,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "--rerun",
         action="store_true",
         help="Reprocesa también jobs con estado 'auto' (útil tras ampliar el catálogo).",
+    )
+    p.add_argument(
+        "--solo-nuevos",
+        action="store_true",
+        dest="solo_nuevos",
+        help=(
+            "Con --rerun: actualiza SOLO jobs cuyo perfil_id actual es NULL. "
+            "Jobs que ya tienen un perfil asignado NO se modifican, aunque el nuevo "
+            "ganador sea distinto. Requiere --rerun."
+        ),
     )
     p.add_argument(
         "--limit",
@@ -356,6 +428,7 @@ def main() -> None:
     run(
         dry_run=args.dry_run,
         rerun=args.rerun,
+        solo_nuevos=args.solo_nuevos,
         limit=args.limit,
         yes=args.yes,
         apply_migrations=args.apply_migrations,
