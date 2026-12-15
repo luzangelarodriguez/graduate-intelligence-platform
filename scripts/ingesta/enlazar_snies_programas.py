@@ -10,6 +10,7 @@ y specialization_id IS NULL; nunca sobrescribe un enlace existente):
     109293 → specialization_id=148  (Educación Infantil)
     108027 → specialization_id=149  (Contaduría Pública)
     109058 → specialization_id=150  (Administración de la Seguridad y Salud en el Trabajo)
+    108026 → specialization_id=151  (Administración de Empresas; 1085 matriculados 2025)
 
     107416 → ya enlazado (id=109); NO se toca.
 
@@ -65,6 +66,7 @@ SNIES_MAP: dict[int, int] = {
     109293: 148,  # Educación Infantil
     108027: 149,  # Contaduría Pública
     109058: 150,  # Administración de la Seguridad y Salud en el Trabajo
+    108026: 151,  # Administración de Empresas (pregrado UNIR; 1085 matriculados 2025)
 }
 
 NOMBRE_IES_FILTER = "%INTERNACIONAL DE LA RIOJA%"
