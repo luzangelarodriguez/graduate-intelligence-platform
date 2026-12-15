@@ -508,7 +508,7 @@ def _make_conn_mock(pre_count=0, post_count=2):
     cur = MagicMock()
     cur.__enter__ = MagicMock(return_value=cur)
     cur.__exit__ = MagicMock(return_value=False)
-    cur.fetchone.side_effect = [{"count": pre_count}, {"count": post_count}]
+    cur.fetchone.side_effect = [(pre_count,), (post_count,)]  # tuples: dict_cursor=False
     conn.cursor.return_value = cur
     return conn
 
@@ -623,3 +623,48 @@ class TestNormAsig:
 
     def test_no_change_for_clean_name(self):
         assert self._norm_asig("Contabilidad Financiera") == "contabilidad financiera"
+
+
+# ---------------------------------------------------------------------------
+# _connect dict_cursor=False in load_microcurriculos_for_path
+# ---------------------------------------------------------------------------
+
+class TestConnectDictCursorFalse:
+    """Verify that load_microcurriculos_for_path calls _connect with dict_cursor=False."""
+
+    def test_apply_uses_tuple_cursor(self, tmp_path):
+        """
+        load_microcurriculos_for_path in apply mode must call _connect(readonly=False, dict_cursor=False)
+        so that load_microcurriculos.py functions (which read rows by position) don't get KeyError: 0.
+        """
+        micro_path = tmp_path / "docs"
+        micro_path.mkdir()
+
+        # Build a fake connection whose cursor returns tuples (not dicts)
+        fake_conn = MagicMock()
+        cur = MagicMock()
+        cur.__enter__ = MagicMock(return_value=cur)
+        cur.__exit__ = MagicMock(return_value=False)
+        cur.fetchone.side_effect = [(0,), (2,)]  # tuples, not dicts
+        fake_conn.cursor.return_value = cur
+
+        with patch.object(_real_lm, "discover_all", return_value=_FAKE_RECORDS), \
+             patch.object(_real_lm, "fetch_existing_hashes", return_value=set()), \
+             patch.object(_real_lm, "insert_record", return_value=1), \
+             patch(f"{MODULE}.os.getcwd", return_value=str(tmp_path)), \
+             patch(f"{MODULE}.os.chdir"), \
+             patch(f"{MODULE}._connect", return_value=fake_conn) as mock_connect:
+            load_microcurriculos_for_path(micro_path, program_id=151, dry_run=False)
+
+        mock_connect.assert_called_once_with(readonly=False, dict_cursor=False)
+
+    def test_dry_run_does_not_call_connect(self, tmp_path):
+        """In dry_run mode, _connect is never called by load_microcurriculos_for_path."""
+        micro_path = tmp_path / "docs"
+        micro_path.mkdir()
+        with patch.object(_real_lm, "discover_all", return_value=_FAKE_RECORDS), \
+             patch(f"{MODULE}.os.getcwd", return_value=str(tmp_path)), \
+             patch(f"{MODULE}.os.chdir"), \
+             patch(f"{MODULE}._connect") as mock_connect:
+            load_microcurriculos_for_path(micro_path, program_id=151, dry_run=True)
+        mock_connect.assert_not_called()
