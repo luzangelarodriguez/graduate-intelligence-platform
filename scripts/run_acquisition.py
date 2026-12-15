@@ -188,9 +188,25 @@ FALLBACK_QUERIES: dict[str, list[str]] = {
         "coordinador contable",
         "jefe de contabilidad",
     ],
+    "administracion": [
+        "administrador de empresas",
+        "analista administrativo",
+        "coordinador administrativo",
+        "jefe administrativo",
+        "gerente de operaciones",
+        "analista de planeacion",
+        "analista de talento humano",
+        "coordinador de talento humano",
+        "jefe comercial",
+        "analista de procesos",
+        "gerente de sucursal",
+        "asistente de gerencia",
+        "emprendimiento",
+        "gestión empresarial",
+    ],
 }
 
-DEFAULT_DOMAINS = ["data_analytics", "artificial_intelligence", "criminology", "cybersecurity", "education", "project_management", "software", "software_engineering", "marketing_commercial", "negocios_internacionales", "sst", "finanzas"]
+DEFAULT_DOMAINS = ["data_analytics", "artificial_intelligence", "criminology", "cybersecurity", "education", "project_management", "software", "software_engineering", "marketing_commercial", "negocios_internacionales", "sst", "finanzas", "administracion"]
 
 
 # ---------------------------------------------------------------------------
@@ -207,7 +223,7 @@ def content_hash(job: dict[str, Any]) -> str:
 def _get_search_terms_for_domain(domain: str, crawler_plans: dict[str, Any] | None) -> list[str]:
     """Extract Spanish search terms from the intelligence plans, falling back to hardcoded list."""
     # Always use hardcoded terms for domains not covered by the AI planner
-    if domain in ("education", "cybersecurity", "marketing_commercial"):
+    if domain in ("education", "cybersecurity", "marketing_commercial", "administracion"):
         return FALLBACK_QUERIES.get(domain, [])
     if crawler_plans:
         # Try elempleo plan first (Colombian portal with search_terms)

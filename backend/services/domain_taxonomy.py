@@ -42,6 +42,7 @@ DOMAIN_LABELS: dict[str, str] = {
 PROGRAM_DOMAIN_SEEDS: tuple[dict[str, str], ...] = (
     {"program_name": "Especialización en Criminología", "domain_key": "criminology_security", "domain_label": "Criminology & Security"},
     {"program_name": "Especialización en Administración y Gerencia de la Salud", "domain_key": "health", "domain_label": "Health"},
+    {"program_name": "Administración de Empresas", "domain_key": "business_management", "domain_label": "Business Management"},
     {"program_name": "Especialización en Alta Gerencia", "domain_key": "business_management", "domain_label": "Business Management"},
     {"program_name": "Especialización en Derecho de la Empresa", "domain_key": "legal_compliance", "domain_label": "Legal & Compliance"},
     {"program_name": "Especialización en Derecho Digital", "domain_key": "legal_compliance", "domain_label": "Legal & Compliance"},
