@@ -142,8 +142,17 @@ def _connect(readonly: bool = True):
     if "RAILWAY_DATABASE_URL" not in os.environ and "DATABASE_URL" not in os.environ:
         db_url = getpass.getpass("DATABASE_URL (Railway postgres://...): ").strip()
         os.environ["DATABASE_URL"] = db_url
-    cfg = get_connection_parameters()
-    conn = psycopg2.connect(**cfg, cursor_factory=RealDictCursor)
+    params = get_connection_parameters()
+    conn = psycopg2.connect(
+        host=params["host"],
+        port=params["port"],
+        dbname=params["database"],
+        user=params["user"],
+        password=params["password"],
+        sslmode=params.get("sslmode", "prefer"),
+        connect_timeout=int(params.get("connect_timeout", 10)),
+        cursor_factory=RealDictCursor,
+    )
     conn.set_session(readonly=readonly)
     return conn
 
