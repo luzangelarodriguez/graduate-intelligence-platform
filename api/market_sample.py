@@ -28,6 +28,8 @@ _MARKET_SAMPLE_CTE = """
         WHERE m.role_alignment IS NOT NULL
           AND m.empleo_id IS NOT NULL
           AND COALESCE(j.activo, TRUE) = TRUE
+          AND m.relevance_label IN ('high', 'medium')
+          AND jsonb_array_length(m.skills_en_comun) >= 2
     ),
     market_sample AS (
         SELECT * FROM ranked WHERE rnk = 1
