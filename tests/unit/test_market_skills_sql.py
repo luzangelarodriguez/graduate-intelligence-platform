@@ -123,17 +123,24 @@ def market_symbols():
 # ── (a) Structural tests on _SQL_MARKET_SKILLS ───────────────────────────────
 
 class TestSqlStructure:
-    def test_no_relevance_label_filter(self, market_symbols):
-        # relevance_label must not appear in a WHERE / FILTER clause that narrows the market sample.
+    def test_relevance_label_filter_present(self, market_symbols):
+        # Only high/medium matches are included in the market sample.
         sql = market_symbols["sql"]
-        assert not re.search(
+        assert re.search(
             r"relevance_label\s+IN\b", sql, re.IGNORECASE
-        ), "_SQL_MARKET_SKILLS must not filter the sample by relevance_label IN (...)"
+        ), "_SQL_MARKET_SKILLS must filter the sample by relevance_label IN ('high','medium')"
+        assert re.search(r"'high'", sql, re.IGNORECASE), (
+            "_SQL_MARKET_SKILLS must include 'high' in the relevance_label filter"
+        )
+        assert re.search(r"'medium'", sql, re.IGNORECASE), (
+            "_SQL_MARKET_SKILLS must include 'medium' in the relevance_label filter"
+        )
 
-    def test_no_skills_en_comun_filter(self, market_symbols):
+    def test_skills_en_comun_min_2_filter(self, market_symbols):
+        # Require at least 2 skills in common — same gate as the matching engine.
         sql = market_symbols["sql"]
-        assert "skills_en_comun" not in sql, (
-            "_SQL_MARKET_SKILLS must not filter by skills_en_comun"
+        assert "skills_en_comun" in sql, (
+            "_SQL_MARKET_SKILLS must filter by skills_en_comun (>= 2 skills)"
         )
 
     def test_contains_rank_window_function(self, market_symbols):
