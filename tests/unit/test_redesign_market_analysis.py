@@ -31,6 +31,8 @@ class TestSasFiltered:
             ["Python", "SAS", "Data Analysis"],
             ["Python", "S.A.S.", "Machine Learning"],
             ["Python", "SAS", "SQL"],
+            ["Python", "SAS", "estadistica"],
+            ["Python", "SAS", "power bi"],
         ])
         result, _ = process_job_skill_rows(rows)
         skill_names_lower = [r["skill"].lower() for r in result]
@@ -49,6 +51,8 @@ class TestSasFiltered:
             ["Python", "Power BI", "SQL"],
             ["Python", "Power BI", "Data Analysis"],
             ["Python", "Power BI", "Machine Learning"],
+            ["Python", "Power BI", "estadistica"],
+            ["Python", "Power BI", "tableau"],
         ])
         result, _ = process_job_skill_rows(rows)
         skill_names_lower = [r["skill"].lower() for r in result]
@@ -88,6 +92,8 @@ class TestSubsuncion:
             ["machine", "machine learning", "python"],
             ["machine", "machine learning", "data"],
             ["machine", "machine learning", "statistics"],
+            ["machine", "machine learning", "deep learning"],
+            ["machine", "machine learning", "tensorflow"],
         ])
         result, _ = process_job_skill_rows(rows)
         skill_names = [r["skill"].lower() for r in result]
@@ -100,6 +106,8 @@ class TestSubsuncion:
             ["python", "javascript", "react"],
             ["python", "javascript", "node"],
             ["python", "javascript", "sql"],
+            ["python", "javascript", "typescript"],
+            ["python", "javascript", "html"],
         ])
         result, _ = process_job_skill_rows(rows)
         skill_names = [r["skill"].lower() for r in result]
