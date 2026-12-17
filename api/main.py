@@ -897,16 +897,20 @@ def skill_detalle(program_id: int, skill: str = "") -> dict[str, Any]:
         # We use a lateral unnest so we don't need dynamic SQL construction.
         variant_placeholders = ", ".join(["%s"] * len(variants))
 
+        # market_sample only exposes match_id, especializacion_id, empleo_id,
+        # skills_empleo, relevance_label, rnk — no role_alignment.
+        # Join back to ml_program_job_matches to get the score.
         sql = f"""
         WITH {_MARKET_SAMPLE_CTE}
         SELECT
             j.title                             AS cargo,
             j.company                           AS empresa,
             j.source                            AS fuente,
-            m.role_alignment                    AS score,
+            mm.role_alignment                   AS score,
             j.description                       AS description,
             j.responsibilities                  AS responsibilities
         FROM market_sample m
+        JOIN ml_program_job_matches mm ON mm.id = m.match_id
         JOIN jobs j ON j.id::text = m.empleo_id
         WHERE m.especializacion_id = %s
           AND EXISTS (
@@ -916,7 +920,7 @@ def skill_detalle(program_id: int, skill: str = "") -> dict[str, Any]:
                               'áéíóúàèìòùäëïöüâêîôûãõñ',
                               'aeiouaeiouaeiouaeiouaon') = ANY(ARRAY[{variant_placeholders}])
           )
-        ORDER BY m.role_alignment DESC NULLS LAST
+        ORDER BY mm.role_alignment DESC NULLS LAST
         LIMIT 30
         """
 

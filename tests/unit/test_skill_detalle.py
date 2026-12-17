@@ -229,3 +229,89 @@ def test_endpoint_db_error_returns_empty():
         result = skill_detalle(program_id=150, skill="excel")
     assert result["vacantes"] == []
     assert result["en_programa"] == []
+
+
+# ---------------------------------------------------------------------------
+# Test estático: columnas m.<x> del SQL deben existir en el CTE o en el JOIN
+# ---------------------------------------------------------------------------
+
+def test_skill_detalle_sql_columns_come_from_join_not_cte():
+    """Verifica que m.role_alignment ya no aparece en el SQL de skill_detalle
+    y que mm.role_alignment sí.
+
+    El CTE market_sample expone: match_id, especializacion_id, empleo_id,
+    skills_empleo, relevance_label, rnk.  Cualquier otra columna de ml_program_job_matches
+    debe accederse a través del alias mm (JOIN ml_program_job_matches mm ON mm.id = m.match_id).
+    """
+    import re
+    import pathlib
+    import textwrap
+
+    main_path = pathlib.Path(__file__).parent.parent.parent / "api" / "main.py"
+    source = main_path.read_text()
+
+    # Extraer solo el bloque de la función skill_detalle
+    # (desde su decorador @app.get hasta el siguiente @app. de nivel raíz)
+    marker = '@app.get("/api/programas/{program_id}/skill-detalle"'
+    start = source.find(marker)
+    assert start != -1, "No se encontró la función skill_detalle en main.py"
+    rest = source[start + len(marker):]
+    next_route = rest.find("\n@app.")
+    func_source = source[start: start + len(marker) + (next_route if next_route != -1 else len(rest))]
+
+    # Columnas que el CTE market_sample expone directamente
+    cte_columns = {
+        "match_id", "especializacion_id", "empleo_id",
+        "skills_empleo", "relevance_label", "rnk",
+    }
+
+    # Columnas usadas como m.<col> dentro del SQL de skill_detalle
+    # (el alias m = market_sample)
+    m_cols_found = set(re.findall(r'\bm\.(\w+)', func_source))
+    not_in_cte = m_cols_found - cte_columns
+
+    assert not_in_cte == set(), (
+        f"Columnas referenciadas como m.<col> que no están en el CTE market_sample: "
+        f"{not_in_cte}. Deben accederse via mm (ml_program_job_matches) o j (jobs)."
+    )
+
+    # El fix debe usar mm.role_alignment para el score
+    assert "mm.role_alignment" in func_source, (
+        "mm.role_alignment no encontrado en skill_detalle — el fix no está aplicado."
+    )
+    # La versión rota (m.role_alignment con alias del CTE) no debe aparecer en SQL.
+    # Usamos \bm\. para no confundir con mm.role_alignment.
+    bad_sql_lines = [
+        line for line in func_source.splitlines()
+        if not line.strip().startswith("#")
+        and re.search(r'(?<![a-z])m\.role_alignment', line)
+    ]
+    assert bad_sql_lines == [], (
+        f"m.role_alignment (alias del CTE) aparece en SQL: {bad_sql_lines}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test de integración (se salta si no hay DATABASE_URL)
+# ---------------------------------------------------------------------------
+
+def test_skill_detalle_live_db():
+    """Llama al endpoint real si DATABASE_URL está disponible en el entorno."""
+    import os
+    import pytest
+
+    if not os.environ.get("DATABASE_URL") and not os.environ.get("RAILWAY_DATABASE_URL"):
+        pytest.skip("DATABASE_URL no disponible — test de integración omitido")
+
+    from api.main import skill_detalle
+    result = skill_detalle(program_id=150, skill="excel")
+    # Con BD real: debe devolver las claves correctas y sin error
+    assert "vacantes" in result
+    assert "en_programa" in result
+    assert isinstance(result["vacantes"], list)
+    assert isinstance(result["en_programa"], list)
+    # score debe ser float o None si hay vacantes
+    for v in result["vacantes"]:
+        assert "cargo" in v
+        assert "fragmento" in v
+        assert "source_url" not in v
