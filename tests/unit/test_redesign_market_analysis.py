@@ -111,10 +111,11 @@ class TestSubsuncion:
 
 class TestDynamicThreshold:
     def test_threshold_values(self):
-        assert frequency_threshold(10) == 2   # max(2, ceil(0.5))
-        assert frequency_threshold(14) == 2   # max(2, ceil(0.7))
-        assert frequency_threshold(100) == 5  # max(2, ceil(5.0))
-        assert frequency_threshold(7) == 2    # max(2, ceil(0.35))
+        assert frequency_threshold(10) == 5    # max(5, ceil(0.5))
+        assert frequency_threshold(14) == 5    # max(5, ceil(0.7))
+        assert frequency_threshold(100) == 5   # max(5, ceil(5.0))
+        assert frequency_threshold(7) == 5     # max(5, ceil(0.35))
+        assert frequency_threshold(200) == 10  # max(5, ceil(10.0))
 
     def test_low_frequency_skill_excluded(self):
         """With 100 matches and 30+ common skills, niche_skill appearing once is excluded."""

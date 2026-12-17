@@ -37,6 +37,9 @@ SKILL_ALIASES: dict[str, str] = {
     "mysql":                      "bases de datos",
     "postgresql":                 "bases de datos",
     "postgres":                   "bases de datos",
+    "base de dato":               "bases de datos",  # would match if depluralized
+    "base de datos":              "bases de datos",  # stays as-is (vowel before s)
+    "bd":                         "bases de datos",
 
     # ── Equivalence group: API ────────────────────────────────────────────────
     "api rest":                   "api",
