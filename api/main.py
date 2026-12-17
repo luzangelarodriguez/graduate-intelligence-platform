@@ -1293,7 +1293,7 @@ def _market_analysis_for_program(program_id: int, fetch_all_fn: Any) -> dict:
         skills_programa    : list[{skill, cobertura, asignaturas}]
         n_matches          : number of job matches in market sample
     """
-    from api.skills_analysis_logic import cross_analyze, process_job_skill_rows
+    from api.skills_analysis_logic import canonical_key, cross_analyze, process_job_skill_rows
 
     raw_rows = fetch_all_fn(_SQL_MARKET_SKILLS, (program_id,))
     size_rows = fetch_all_fn(_SQL_MARKET_SIZE, (program_id,))
@@ -1315,6 +1315,16 @@ def _market_analysis_for_program(program_id: int, fetch_all_fn: Any) -> dict:
         for r in prog_rows
         if r["skill_name"]
     ]
+
+    # Also include asignatura names as prog_skills so a market skill whose name
+    # matches a course title (e.g. "Presupuesto Empresarial") is counted as
+    # covered even if no skill_normalized row was extracted from that course.
+    existing_keys = {canonical_key(s["skill"]) for s in skills_programa}
+    for r in prog_rows:
+        for asig in (r["asignaturas"] or []):
+            if asig and canonical_key(asig) not in existing_keys:
+                skills_programa.append({"skill": asig, "asignaturas": [asig], "cobertura": 1})
+                existing_keys.add(canonical_key(asig))
 
     skills_mercado = [{"skill": s["skill"], "frecuencia": s["frecuencia"]} for s in skills_mercado_raw]
     analysis = cross_analyze(skills_mercado, skills_programa, n_matches)

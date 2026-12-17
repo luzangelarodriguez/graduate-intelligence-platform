@@ -111,21 +111,23 @@ class TestSubsuncion:
 
 class TestDynamicThreshold:
     def test_threshold_values(self):
-        assert frequency_threshold(10) == 2   # max(2, ceil(1.5))
-        assert frequency_threshold(14) == 3   # max(2, ceil(2.1))
-        assert frequency_threshold(100) == 15  # max(2, ceil(15.0))
-        assert frequency_threshold(7) == 2    # max(2, ceil(1.05))
+        assert frequency_threshold(10) == 2   # max(2, ceil(0.5))
+        assert frequency_threshold(14) == 2   # max(2, ceil(0.7))
+        assert frequency_threshold(100) == 5  # max(2, ceil(5.0))
+        assert frequency_threshold(7) == 2    # max(2, ceil(0.35))
 
     def test_low_frequency_skill_excluded(self):
-        """With 20 matches, threshold = max(2, ceil(3.0)) = 3; skill appearing twice is excluded."""
-        jobs: list[list[str]] = [["python", "sql", "data"]] * 20
-        jobs[0] = ["python", "sql", "niche_skill"]
-        jobs[1] = ["python", "niche_skill", "data"]
+        """With 100 matches and 30+ common skills, niche_skill appearing once is excluded."""
+        # Build 30 common skills (each in all 100 jobs) + niche_skill in only 1 job
+        common = [f"skill_{i}" for i in range(30)]
+        jobs = [list(common) for _ in range(100)]
+        jobs[0] = list(common) + ["niche_skill"]
         rows = _make_rows(jobs)
         result, n = process_job_skill_rows(rows)
-        assert n == 20
-        assert frequency_threshold(n) == 3
+        assert n == 100
+        assert frequency_threshold(n) == 5
         skill_names = [r["skill"].lower() for r in result]
+        # niche_skill appears once (< threshold=5) and SOFT_MIN already met
         assert "niche_skill" not in skill_names
 
     def test_high_frequency_skill_included(self):
@@ -134,7 +136,8 @@ class TestDynamicThreshold:
         result, _ = process_job_skill_rows(rows)
         skill_names = [r["skill"].lower() for r in result]
         assert "python" in skill_names
-        assert "sql" in skill_names
+        # sql canonicalizes to "bases de datos" via SKILL_ALIASES
+        assert "bases de datos" in skill_names
 
     def test_hard_cap_applied(self):
         """At most HARD_CAP (60) skills are returned."""
