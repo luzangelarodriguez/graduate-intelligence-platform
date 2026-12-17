@@ -367,3 +367,80 @@ describe('nivel filtering', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Brechas expansion deduplication
+// Tests that the "Otras brechas detectadas" section never repeats rows from topBrechas.
+// The deduplication logic mirrors the IIFE inside the JSX:
+//   otrasBrechas = brechas.filter(b => !topSkillNames.has(b.skill))
+// ---------------------------------------------------------------------------
+describe('brechas expansion deduplication', () => {
+  type Brecha = { skill: string; frecuencia_mercado?: number; tipo_skill?: string };
+
+  function computeOtrasBrechas(topBrechas: Brecha[], allBrechas: Brecha[]): Brecha[] {
+    const topSkillNames = new Set(topBrechas.map(b => b.skill));
+    return [...allBrechas]
+      .filter(b => !topSkillNames.has(b.skill))
+      .sort((a, b) => (b.frecuencia_mercado ?? 0) - (a.frecuencia_mercado ?? 0));
+  }
+
+  it('otrasBrechas excludes all skills already in topBrechas', () => {
+    const topBrechas: Brecha[] = [
+      { skill: 'excel', frecuencia_mercado: 50 },
+      { skill: 'liderazgo', frecuencia_mercado: 40 },
+    ];
+    const allBrechas: Brecha[] = [
+      { skill: 'excel', frecuencia_mercado: 50 },
+      { skill: 'liderazgo', frecuencia_mercado: 40 },
+      { skill: 'power bi', frecuencia_mercado: 20 },
+      { skill: 'comunicacion', frecuencia_mercado: 10 },
+    ];
+    const otras = computeOtrasBrechas(topBrechas, allBrechas);
+    expect(otras.map(b => b.skill)).not.toContain('excel');
+    expect(otras.map(b => b.skill)).not.toContain('liderazgo');
+    expect(otras.map(b => b.skill)).toContain('power bi');
+    expect(otras.map(b => b.skill)).toContain('comunicacion');
+    expect(otras).toHaveLength(2);
+  });
+
+  it('otrasBrechas is empty when allBrechas equals topBrechas', () => {
+    const topBrechas: Brecha[] = [
+      { skill: 'excel', frecuencia_mercado: 50 },
+    ];
+    const allBrechas: Brecha[] = [
+      { skill: 'excel', frecuencia_mercado: 50 },
+    ];
+    const otras = computeOtrasBrechas(topBrechas, allBrechas);
+    expect(otras).toHaveLength(0);
+  });
+
+  it('otrasBrechas is sorted descending by frecuencia_mercado', () => {
+    const topBrechas: Brecha[] = [{ skill: 'excel', frecuencia_mercado: 50 }];
+    const allBrechas: Brecha[] = [
+      { skill: 'excel', frecuencia_mercado: 50 },
+      { skill: 'comunicacion', frecuencia_mercado: 5 },
+      { skill: 'power bi', frecuencia_mercado: 30 },
+    ];
+    const otras = computeOtrasBrechas(topBrechas, allBrechas);
+    expect(otras[0].skill).toBe('power bi');
+    expect(otras[1].skill).toBe('comunicacion');
+  });
+
+  it('no row appears in both topBrechas and otrasBrechas', () => {
+    const topBrechas: Brecha[] = [
+      { skill: 'excel' },
+      { skill: 'liderazgo' },
+      { skill: 'analisis financiero' },
+    ];
+    const allBrechas: Brecha[] = [
+      ...topBrechas,
+      { skill: 'power bi' },
+      { skill: 'gestion comercial' },
+    ];
+    const otras = computeOtrasBrechas(topBrechas, allBrechas);
+    const topNames = new Set(topBrechas.map(b => b.skill));
+    for (const b of otras) {
+      expect(topNames.has(b.skill)).toBe(false);
+    }
+  });
+});
