@@ -177,7 +177,8 @@ export function firstProgramOfNivel(nivel: NivelPrograma, programs: ProgramEntry
  *   correct 'pregrado' values stored in the constant.
  * - For new IDs (only in API): clean "Pregrado en "/"Especialización en " prefixes from
  *   the name to produce a compact label; leave creditos/duracion/periodicidad as null.
- * - PROGRAMS entries absent from the API are always included as-is.
+ * - PROGRAMS entries absent from the API are only appended when apiRows is empty (API
+ *   failed or returned nothing). When the API returns data, only those programs are shown.
  */
 export function mergeCatalog(
   apiRows: Array<{ id: number; label: string; nombre: string; nivel: string; creditos: number | null; duracion: string | null; periodicidad: string | null }>,
@@ -213,9 +214,12 @@ export function mergeCatalog(
     seenIds.add(p.id);
   }
 
-  // Append static programs not returned by the API (e.g. no data yet in DB).
-  for (const p of staticPrograms) {
-    if (!seenIds.has(p.id)) merged.push(p);
+  // Only append static programs when the API returned nothing (failed or empty).
+  // When the API returns data, only those programs are shown in the selector.
+  if (apiRows.length === 0) {
+    for (const p of staticPrograms) {
+      if (!seenIds.has(p.id)) merged.push(p);
+    }
   }
 
   return merged;
@@ -3996,6 +4000,13 @@ export default function ObservatorioStorytelling() {
     if (found) {
       setProgramaId(found.id);
       setNivel(found.nivel);
+    } else {
+      // Program not in catalog (e.g. removed or no microcurrículos yet).
+      // Fall back to first available program of the guessed nivel.
+      const guessedNivel = nivelForId(urlParamId) as NivelPrograma; // uses static PROGRAMS
+      const fallbackId = firstProgramOfNivel(guessedNivel, dynamicPrograms);
+      setProgramaId(fallbackId);
+      setNivel(guessedNivel);
     }
   }, [catalogStatus, dynamicPrograms, urlParamId]);
 
