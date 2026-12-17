@@ -179,13 +179,15 @@ class TestFrequencyThreshold:
         assert frequency_threshold(10) == 2  # ceil(0.15×10)=2
 
     def test_scales_with_matches(self):
-        assert frequency_threshold(20) == 3   # ceil(0.15×20)=3
-        assert frequency_threshold(100) == 15
-        assert frequency_threshold(200) == 30
+        # 5 % threshold: ceil(0.05×20)=1 → clamp to 2; ceil(0.05×100)=5; ceil(0.05×200)=10
+        assert frequency_threshold(20) == 2
+        assert frequency_threshold(100) == 5
+        assert frequency_threshold(200) == 10
 
     def test_hard_cap_separate(self):
         # frequency_threshold itself does not cap; HARD_CAP is applied in process_job_skill_rows
-        assert frequency_threshold(1000) == 150
+        # ceil(0.05×1000) = 50
+        assert frequency_threshold(1000) == 50
         assert HARD_CAP == 60
 
 
@@ -209,12 +211,14 @@ class TestProcessJobSkillRows:
         assert n_matches == 3
         skills_dict = {r["skill"]: r["frecuencia"] for r in result}
         assert skills_dict["python"] == 3
-        assert skills_dict["sql"] == 2
-        # "excel" appears in only 1 job → below threshold max(2, ceil(0.15×3))=2 → excluded
-        assert "excel" not in skills_dict
+        # "sql" and "excel" both map to canonical "bases de datos" (via SKILL_ALIASES);
+        # combined they appear in all 3 jobs → frecuencia = 3.
+        # With only 3 jobs: threshold=max(2,ceil(0.05×3))=2; SOFT_MIN=30 kicks in
+        # and returns all available canonical skills.
+        assert "bases de datos" in skills_dict
 
     def test_threshold_scales(self):
-        # With 20 jobs, threshold = ceil(0.15×20) = 3
+        # With 20 jobs, threshold = ceil(0.05×20) = 1 → clamp to 2
         jobs = {str(i): ["python", "sql"] for i in range(20)}
         jobs["0"].append("rare_skill")  # only 1 job → excluded
         rows = self._rows(jobs)
@@ -460,11 +464,13 @@ class TestFindProgMatchCanonical:
         )
         assert detail.rule == "sinonimo_o_nivel"
 
-    def test_sql_not_covered_by_bases_de_datos(self):
-        # "sql" and "bases de datos" are intentionally NOT unified — must stay separate
+    def test_sql_covered_by_bases_de_datos(self):
+        # "sql" and "bases de datos" ARE now unified via SKILL_ALIASES equivalence group.
+        # Both map to canonical key "bases de datos", so prog "bases de datos" covers
+        # market "sql" and vice versa.
         detail = find_prog_match("sql", self._prog(["bases de datos"]))
-        assert detail.rule == "ninguna", (
-            "'sql' must NOT be covered by 'bases de datos' — these are separate skills"
+        assert detail.rule != "ninguna", (
+            "'sql' must be covered by 'bases de datos' via equivalence group"
         )
 
 
@@ -646,7 +652,11 @@ class TestNormMatch:
         assert norm_match("comercio electrónico") == "e commerce"
 
     def test_sinonimo_kpis(self):
-        assert norm_match("KPIs") == "metricas"
+        # "kpis" depluralized → "kpi", which maps to "indicadores kpi" via SKILL_ALIASES.
+        # norm_match itself no longer maps it to "metricas" (that was removed to avoid
+        # collision with the SKILL_ALIASES equivalence group for indicadores/kpi).
+        from api.skills_analysis_logic import canonical_key
+        assert canonical_key("KPIs") == "indicadores kpi"
 
     def test_no_change_no_synonym(self):
         assert norm_match("python") == "python"

@@ -435,6 +435,16 @@ SKILL_DEFINITIONS: tuple[SkillDefinition, ...] = (
     SkillDefinition("liderazgo", "transversal", "transversal_skill", aliases=("leadership",)),
     SkillDefinition("pensamiento critico", "transversal", "transversal_skill", aliases=("pensamiento crítico", "critical thinking")),
     SkillDefinition("trabajo en equipo", "transversal", "transversal_skill", aliases=("teamwork", "colaboracion")),
+    # ── QA / Testing ───────────────────────────────────────────────────────────
+    SkillDefinition("testing", "ti", "technical_skill", aliases=("qa", "quality assurance", "pruebas de software", "pruebas funcionales", "control de calidad de software", "aseguramiento de calidad")),
+    # ── Business-process tools ─────────────────────────────────────────────────
+    SkillDefinition("visio", "ti", "tool", aliases=("microsoft visio", "ms visio")),
+    SkillDefinition("bizagi", "administracion", "tool", aliases=("bizagi modeler", "bizagi studio")),
+    # ── Business intelligence ──────────────────────────────────────────────────
+    SkillDefinition("microstrategy", "analitica", "tool", aliases=("micro strategy",)),
+    # ── Agile methodologies ────────────────────────────────────────────────────
+    SkillDefinition("scrum", "management", "methodology", aliases=("marco scrum", "scrum master", "scrum framework")),
+    SkillDefinition("kanban", "management", "methodology", aliases=("tablero kanban", "metodologia kanban")),
 )
 
 

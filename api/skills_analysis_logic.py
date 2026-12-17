@@ -61,8 +61,8 @@ SINONIMOS: dict[str, str] = {
     "e commerce": "e commerce",
     "ecommerce": "e commerce",
     "comercio electronico": "e commerce",
-    "indicadores": "metricas",
-    "kpis": "metricas",
+    # "indicadores" and "kpis" moved to SKILL_ALIASES for bidirectional equivalence
+    # with "indicadores kpi".
 }
 
 PARAGUAS: dict[str, frozenset[str]] = {
@@ -128,6 +128,10 @@ TRANSVERSALES: frozenset[str] = frozenset({
     "servicio al cliente",
     "atencion al cliente",
     "trabajo bajo presion",
+    # Generic single-word tokens that produce false brechas when extracted from
+    # job descriptions without enough context.
+    "lenguaje",
+    "aplicaciones",
 })
 
 
@@ -207,15 +211,20 @@ def subsume_job_skills(skills: list[str]) -> list[str]:
 
 # ── Frequency threshold ────────────────────────────────────────────────────────
 
-HARD_CAP: int = 60  # maximum number of market skills returned
+HARD_CAP: int = 60      # maximum number of market skills returned
+SOFT_MIN: int = 30      # target minimum; threshold is lowered if needed
 
 
 def frequency_threshold(n_matches: int) -> int:
     """
     A skill must appear in at least this many job matches to be included.
-    Scales with corpus size: max(2, ceil(0.15 × n_matches)).
+    Scales with corpus size: max(2, ceil(0.05 × n_matches)).
+
+    The 5 % threshold (down from the previous 15 %) broadens the skill list
+    so niche-but-real competencies are not silently discarded.  SOFT_MIN (30)
+    ensures the cross-analysis has enough signal; HARD_CAP (60) prevents noise.
     """
-    return max(2, math.ceil(0.15 * n_matches))
+    return max(2, math.ceil(0.05 * n_matches))
 
 
 # ── Per-job skill processing (subsunción + SAS filter) ────────────────────────
@@ -286,12 +295,24 @@ def process_job_skill_rows(
             display[key] = SKILL_ALIASES.get(nm, skill)
 
     # Filter by threshold and sort
-    candidates = [
-        {"skill": display[k], "frecuencia": v}
-        for k, v in freq.items()
-        if v >= threshold and k in display
-    ]
-    candidates.sort(key=lambda x: -x["frecuencia"])
+    all_sorted = sorted(
+        [{"skill": display[k], "frecuencia": v, "_key": k}
+         for k, v in freq.items() if k in display],
+        key=lambda x: -x["frecuencia"],
+    )
+
+    candidates = [s for s in all_sorted if s["frecuencia"] >= threshold]
+
+    # If fewer than SOFT_MIN skills survive the threshold, progressively lower
+    # it until we reach SOFT_MIN or exhaust all available skills.
+    if min_freq is None and len(candidates) < SOFT_MIN and len(all_sorted) > len(candidates):
+        for item in all_sorted[len(candidates):]:
+            candidates.append(item)
+            if len(candidates) >= SOFT_MIN:
+                break
+
+    # Strip the internal _key field before returning
+    candidates = [{"skill": s["skill"], "frecuencia": s["frecuencia"]} for s in candidates]
     return (candidates[:hard_cap] if hard_cap is not None else candidates), n_matches
 
 
