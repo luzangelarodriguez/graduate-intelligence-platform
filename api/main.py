@@ -714,6 +714,15 @@ def related_universities(program_id: int) -> dict[str, Any]:
                        OR m.nombre_programa ILIKE '%seguridad%salud%trabajo%'
                        OR m.nombre_programa ILIKE '%sg-sst%'
                        OR m.nombre_programa ILIKE '%administraci_n%sst%')""",
+            151: """WHERE (m.nombre_programa ILIKE '%administraci_n de empresas%'
+                       OR m.nombre_programa ILIKE '%administracion de empresas%')
+                      AND m.nombre_programa NOT ILIKE '%seguridad%salud%'
+                      AND m.nombre_programa NOT ILIKE '%sst%'
+                      AND m.nombre_programa NOT ILIKE '%tur_smo%'
+                      AND m.nombre_programa NOT ILIKE '%hoteler_a%'
+                      AND m.nombre_programa NOT ILIKE '%deporti%'
+                      AND m.nombre_programa NOT ILIKE '%negocios internacionales%'
+                      AND m.nombre_programa NOT ILIKE '%comercio internacional%'""",
         }
         where = PROGRAM_WHERE.get(program_id)
         if not where:
@@ -895,16 +904,14 @@ def oferta_demanda(program_id: int) -> dict[str, Any]:
                        OR m.nombre_programa ILIKE '%administraci_n%sst%')""",
             151: """WHERE (m.nombre_programa ILIKE '%administraci_n de empresas%'
                        OR m.nombre_programa ILIKE '%administracion de empresas%')
+                      AND m.nivel_academico = 'Pregrado'
                       AND m.nombre_programa NOT ILIKE '%seguridad%salud%'
                       AND m.nombre_programa NOT ILIKE '%sst%'
-                      AND m.nombre_programa NOT ILIKE '%tur_sm%'
+                      AND m.nombre_programa NOT ILIKE '%tur_smo%'
                       AND m.nombre_programa NOT ILIKE '%hoteler_a%'
                       AND m.nombre_programa NOT ILIKE '%deporti%'
                       AND m.nombre_programa NOT ILIKE '%negocios internacionales%'
-                      AND m.nombre_programa NOT ILIKE '%comercio internacional%'
-                      AND m.nombre_programa NOT ILIKE '%especializaci_n%'
-                      AND m.nombre_programa NOT ILIKE '%maestr_a%'
-                      AND m.nombre_programa NOT ILIKE '%doctorado%'""",
+                      AND m.nombre_programa NOT ILIKE '%comercio internacional%'""",
         }
 
         where = PROGRAM_WHERE.get(program_id)
