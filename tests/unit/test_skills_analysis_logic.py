@@ -173,14 +173,15 @@ class TestSasAnalyticsContext:
 # ── frequency_threshold() ─────────────────────────────────────────────────────
 
 class TestFrequencyThreshold:
-    def test_minimum_is_2(self):
-        assert frequency_threshold(0) == 2
-        assert frequency_threshold(1) == 2
-        assert frequency_threshold(10) == 2  # ceil(0.15×10)=2
+    def test_minimum_is_5(self):
+        assert frequency_threshold(0) == 5
+        assert frequency_threshold(1) == 5
+        assert frequency_threshold(10) == 5   # ceil(0.05×10)=1 → clamp to 5
+        assert frequency_threshold(80) == 5   # ceil(0.05×80)=4 → clamp to 5
 
     def test_scales_with_matches(self):
-        # 5 % threshold: ceil(0.05×20)=1 → clamp to 2; ceil(0.05×100)=5; ceil(0.05×200)=10
-        assert frequency_threshold(20) == 2
+        # 5 % threshold: floor=5; ceil(0.05×100)=5; ceil(0.05×200)=10
+        assert frequency_threshold(20) == 5
         assert frequency_threshold(100) == 5
         assert frequency_threshold(200) == 10
 
@@ -204,18 +205,21 @@ class TestProcessJobSkillRows:
     def test_basic_frequency_count(self):
         rows = self._rows({
             "1": ["python", "sql"],
-            "2": ["python", "excel"],
+            "2": ["python", "sql"],
             "3": ["python", "sql"],
+            "4": ["python", "sql"],
+            "5": ["python", "sql"],
         })
         result, n_matches = process_job_skill_rows(rows)
-        assert n_matches == 3
+        assert n_matches == 5
         skills_dict = {r["skill"]: r["frecuencia"] for r in result}
-        assert skills_dict["python"] == 3
-        # "sql" and "excel" both map to canonical "bases de datos" (via SKILL_ALIASES);
-        # combined they appear in all 3 jobs → frecuencia = 3.
-        # With only 3 jobs: threshold=max(2,ceil(0.05×3))=2; SOFT_MIN=30 kicks in
-        # and returns all available canonical skills.
+        # With 5 jobs, threshold=max(5, ceil(0.05×5))=5; python and sql (→bases de datos)
+        # each appear in all 5 jobs → included.
+        assert "python" in skills_dict
+        assert skills_dict["python"] == 5
+        # "sql" maps to "bases de datos" via SKILL_ALIASES.
         assert "bases de datos" in skills_dict
+        assert skills_dict["bases de datos"] == 5
 
     def test_threshold_scales(self):
         # With 20 jobs, threshold = ceil(0.05×20) = 1 → clamp to 2
@@ -265,6 +269,8 @@ class TestProcessJobSkillRows:
             "1": ["redes", "redes sociales"],
             "2": ["redes", "redes sociales"],
             "3": ["redes", "redes sociales"],
+            "4": ["redes", "redes sociales"],
+            "5": ["redes", "redes sociales"],
         })
         result, _ = process_job_skill_rows(rows)
         skills = {r["skill"] for r in result}
@@ -301,15 +307,17 @@ class TestAliasCanonicalisation:
             "1": ["reporte", "reportes", "excel"],
             "2": ["reporte", "excel"],
             "3": ["reporte", "excel"],
+            "4": ["reporte", "excel"],
+            "5": ["reporte", "excel"],
         })
         result, n = process_job_skill_rows(rows)
-        assert n == 3
+        assert n == 5
         freq = {r["skill"]: r["frecuencia"] for r in result}
-        # "reporte" and "reportes" collapse to one entry; must appear in all 3 jobs
+        # "reporte" and "reportes" collapse to one entry; must appear in all 5 jobs
         reporte_key = next((s for s in freq if "reporte" in s), None)
         assert reporte_key is not None, f"No reporte entry found; got: {list(freq)}"
-        assert freq[reporte_key] == 3, (
-            f"Expected freq=3 for reporte group, got {freq[reporte_key]}"
+        assert freq[reporte_key] == 5, (
+            f"Expected freq=5 for reporte group, got {freq[reporte_key]}"
         )
 
     # (b) Same vacancy: "analista de datos" + "analisis de datos" → counted once
@@ -318,13 +326,15 @@ class TestAliasCanonicalisation:
             "1": ["analista de datos", "analisis de datos", "python"],
             "2": ["analisis de datos", "python"],
             "3": ["analisis de datos", "python"],
+            "4": ["analisis de datos", "python"],
+            "5": ["analisis de datos", "python"],
         })
         result, n = process_job_skill_rows(rows)
-        assert n == 3
+        assert n == 5
         freq = {r["skill"]: r["frecuencia"] for r in result}
         analisis_key = next((s for s in freq if "analisis" in s or "analista" in s), None)
         assert analisis_key is not None, f"No analisis entry; got: {list(freq)}"
-        assert freq[analisis_key] == 3
+        assert freq[analisis_key] == 5
 
     # (c) General invariant: no frequency exceeds n_matches
     def test_no_frequency_exceeds_n_matches(self):
@@ -343,21 +353,23 @@ class TestAliasCanonicalisation:
 
     # (d) Alias across different vacancies: sums into one entry
     def test_alias_sums_across_vacancies(self):
-        # 4 jobs: 2 have "reportes", 2 have "reporte" → one entry with freq=4
+        # 6 jobs: 3 have "reportes", 3 have "reporte" → one entry with freq=6
         rows = self._rows({
             "1": ["reportes", "sql"],
             "2": ["reporte",  "sql"],
             "3": ["reportes", "sql"],
             "4": ["reporte",  "sql"],
+            "5": ["reportes", "sql"],
+            "6": ["reporte",  "sql"],
         })
         result, n = process_job_skill_rows(rows)
-        assert n == 4
+        assert n == 6
         freq = {r["skill"]: r["frecuencia"] for r in result}
         reporte_entries = [v for k, v in freq.items() if "reporte" in k]
         assert len(reporte_entries) == 1, (
             f"Expected one merged entry for reporte group, got: {list(freq)}"
         )
-        assert reporte_entries[0] == 4
+        assert reporte_entries[0] == 6
 
     # (e) Cross-analysis: "reportes" in market covered by "reporte" in program
     def test_reportes_covered_by_reporte_in_program(self):
@@ -400,11 +412,13 @@ class TestAliasCanonicalisation:
 
     # (f) Display name: without alias, first-seen form is preserved
     def test_display_name_no_alias_is_first_seen(self):
-        # "Machine Learning" appears in 3 jobs — no alias for it
+        # "Machine Learning" appears in 5 jobs — no alias for it
         rows = self._rows({
             "1": ["Machine Learning", "Python"],
             "2": ["machine learning", "Python"],
             "3": ["MACHINE LEARNING", "Python"],
+            "4": ["Machine Learning", "Python"],
+            "5": ["machine learning", "Python"],
         })
         result, _ = process_job_skill_rows(rows)
         freq = {r["skill"]: r["frecuencia"] for r in result}

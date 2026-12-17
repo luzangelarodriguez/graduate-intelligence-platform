@@ -31,6 +31,8 @@ class TestSasFiltered:
             ["Python", "SAS", "Data Analysis"],
             ["Python", "S.A.S.", "Machine Learning"],
             ["Python", "SAS", "SQL"],
+            ["Python", "SAS", "estadistica"],
+            ["Python", "SAS", "power bi"],
         ])
         result, _ = process_job_skill_rows(rows)
         skill_names_lower = [r["skill"].lower() for r in result]
@@ -49,6 +51,8 @@ class TestSasFiltered:
             ["Python", "Power BI", "SQL"],
             ["Python", "Power BI", "Data Analysis"],
             ["Python", "Power BI", "Machine Learning"],
+            ["Python", "Power BI", "estadistica"],
+            ["Python", "Power BI", "tableau"],
         ])
         result, _ = process_job_skill_rows(rows)
         skill_names_lower = [r["skill"].lower() for r in result]
@@ -88,6 +92,8 @@ class TestSubsuncion:
             ["machine", "machine learning", "python"],
             ["machine", "machine learning", "data"],
             ["machine", "machine learning", "statistics"],
+            ["machine", "machine learning", "deep learning"],
+            ["machine", "machine learning", "tensorflow"],
         ])
         result, _ = process_job_skill_rows(rows)
         skill_names = [r["skill"].lower() for r in result]
@@ -100,6 +106,8 @@ class TestSubsuncion:
             ["python", "javascript", "react"],
             ["python", "javascript", "node"],
             ["python", "javascript", "sql"],
+            ["python", "javascript", "typescript"],
+            ["python", "javascript", "html"],
         ])
         result, _ = process_job_skill_rows(rows)
         skill_names = [r["skill"].lower() for r in result]
@@ -111,10 +119,11 @@ class TestSubsuncion:
 
 class TestDynamicThreshold:
     def test_threshold_values(self):
-        assert frequency_threshold(10) == 2   # max(2, ceil(0.5))
-        assert frequency_threshold(14) == 2   # max(2, ceil(0.7))
-        assert frequency_threshold(100) == 5  # max(2, ceil(5.0))
-        assert frequency_threshold(7) == 2    # max(2, ceil(0.35))
+        assert frequency_threshold(10) == 5    # max(5, ceil(0.5))
+        assert frequency_threshold(14) == 5    # max(5, ceil(0.7))
+        assert frequency_threshold(100) == 5   # max(5, ceil(5.0))
+        assert frequency_threshold(7) == 5     # max(5, ceil(0.35))
+        assert frequency_threshold(200) == 10  # max(5, ceil(10.0))
 
     def test_low_frequency_skill_excluded(self):
         """With 100 matches and 30+ common skills, niche_skill appearing once is excluded."""

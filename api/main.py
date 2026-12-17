@@ -1316,18 +1316,22 @@ def _market_analysis_for_program(program_id: int, fetch_all_fn: Any) -> dict:
         if r["skill_name"]
     ]
 
-    # Also include asignatura names as prog_skills so a market skill whose name
-    # matches a course title (e.g. "Presupuesto Empresarial") is counted as
-    # covered even if no skill_normalized row was extracted from that course.
+    # Build a separate list that includes asignatura names for matching only.
+    # This lets cross_analyze() find coverage when the market skill name matches
+    # a course title (e.g. "Presupuesto Empresarial") even if no skill_normalized
+    # row was extracted from that course.  Asignaturas are NOT added to
+    # skills_programa itself — they must not appear in the returned list,
+    # exclusivas_programa, or the program-skill counts.
     existing_keys = {canonical_key(s["skill"]) for s in skills_programa}
+    skills_programa_for_matching = list(skills_programa)
     for r in prog_rows:
         for asig in (r["asignaturas"] or []):
             if asig and canonical_key(asig) not in existing_keys:
-                skills_programa.append({"skill": asig, "asignaturas": [asig], "cobertura": 1})
+                skills_programa_for_matching.append({"skill": asig, "asignaturas": [asig], "cobertura": 1})
                 existing_keys.add(canonical_key(asig))
 
     skills_mercado = [{"skill": s["skill"], "frecuencia": s["frecuencia"]} for s in skills_mercado_raw]
-    analysis = cross_analyze(skills_mercado, skills_programa, n_matches)
+    analysis = cross_analyze(skills_mercado, skills_programa_for_matching, n_matches)
     return {
         **analysis,
         "skills_mercado_raw":    skills_mercado_raw,
