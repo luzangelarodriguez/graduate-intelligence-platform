@@ -1176,6 +1176,9 @@ function ViewMercadoLaboral({ prog, meta, veredicto, coberturaPct, skills, skill
   const [expandedFamilias, setExpandedFamilias] = useState<Set<string>>(new Set());
   const [expandedPerfiles, setExpandedPerfiles] = useState<Set<string>>(new Set());
   const [brechasExpanded, setBrechasExpanded] = useState(false);
+  const [skillDetalleSkill, setSkillDetalleSkill] = useState<string | null>(null);
+  const [skillDetalleData, setSkillDetalleData] = useState<{ vacantes: { cargo: string; empresa: string; fuente: string; score: number | null; fragmento: string }[]; en_programa: { asignatura: string }[] } | null>(null);
+  const [skillDetalleLoading, setSkillDetalleLoading] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -1601,12 +1604,29 @@ function ViewMercadoLaboral({ prog, meta, veredicto, coberturaPct, skills, skill
                       const esCritica = skills?.brechas_criticas?.some(bc => bc.skill === b.skill) ?? false;
                       const prioColor = esCritica ? '#DC2626' : '#D97706';
                       const prioLabel = esCritica ? 'Crítica' : 'Alta';
+                      const isSelected = skillDetalleSkill === b.skill;
+                      const handleRowClick = () => {
+                        if (isSelected) { setSkillDetalleSkill(null); setSkillDetalleData(null); return; }
+                        setSkillDetalleSkill(b.skill);
+                        setSkillDetalleData(null);
+                        setSkillDetalleLoading(true);
+                        fetch(`${API}/api/programas/${programaId}/skill-detalle?skill=${encodeURIComponent(b.skill)}`)
+                          .then(r => r.json())
+                          .then(d => { setSkillDetalleData(d); setSkillDetalleLoading(false); })
+                          .catch(() => { setSkillDetalleLoading(false); });
+                      };
                       return (
-                        <tr key={b.skill} style={{ borderBottom: `1px solid #F9FAFB` }}>
+                        <tr
+                          key={b.skill}
+                          onClick={handleRowClick}
+                          aria-expanded={isSelected}
+                          style={{ borderBottom: `1px solid #F9FAFB`, cursor: 'pointer', background: isSelected ? '#F0F9FF' : undefined }}
+                        >
                           <td style={{ padding: '6px 8px', color: C.navy, fontWeight: 500 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                               <span style={{ fontSize: 12 }}>{cat === 'herramienta' ? '🔧' : cat === 'habilidad' ? '👥' : cat === 'competencia' ? '📊' : '📚'}</span>
                               {displaySkill(b.skill)}
+                              <span style={{ fontSize: 9, color: '#9CA3AF', marginLeft: 2 }}>{isSelected ? '▲' : '▼'}</span>
                             </div>
                           </td>
                           <td style={{ padding: '6px 8px' }}>
@@ -1629,6 +1649,56 @@ function ViewMercadoLaboral({ prog, meta, veredicto, coberturaPct, skills, skill
                     })}
                   </tbody>
                 </table>
+                {/* Panel de detalle de skill */}
+                {skillDetalleSkill && (
+                  <div style={{ margin: '10px 0', padding: '12px 14px', background: '#F0F9FF', border: '1px solid #BAE6FD', borderRadius: 8 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: '#0369A1' }}>Detalle: {displaySkill(skillDetalleSkill)}</span>
+                      <button
+                        onClick={() => { setSkillDetalleSkill(null); setSkillDetalleData(null); }}
+                        aria-label="Cerrar detalle"
+                        style={{ fontSize: 12, color: '#6B7280', background: 'none', border: 'none', cursor: 'pointer', padding: '0 4px' }}
+                      >✕</button>
+                    </div>
+                    {skillDetalleLoading && <p style={{ fontSize: 10, color: '#6B7280', margin: 0 }}>Cargando…</p>}
+                    {!skillDetalleLoading && skillDetalleData && (
+                      <>
+                        {skillDetalleData.en_programa.length > 0 && (
+                          <div style={{ marginBottom: 8 }}>
+                            <p style={{ fontSize: 10, fontWeight: 700, color: '#0369A1', margin: '0 0 4px' }}>En el programa</p>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                              {skillDetalleData.en_programa.map(ep => (
+                                <span key={ep.asignatura} style={{ fontSize: 9, background: '#DBEAFE', color: '#1D4ED8', borderRadius: 3, padding: '1px 6px' }}>{ep.asignatura}</span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {skillDetalleData.en_programa.length === 0 && (
+                          <p style={{ fontSize: 10, color: '#6B7280', margin: '0 0 8px', fontStyle: 'italic' }}>No hay asignaturas que cubran esta skill.</p>
+                        )}
+                        {skillDetalleData.vacantes.length > 0 ? (
+                          <div>
+                            <p style={{ fontSize: 10, fontWeight: 700, color: '#0369A1', margin: '0 0 4px' }}>Vacantes que la mencionan ({skillDetalleData.vacantes.length})</p>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              {skillDetalleData.vacantes.map((v, idx) => (
+                                <div key={idx} style={{ background: '#fff', border: '1px solid #E0F2FE', borderRadius: 6, padding: '7px 10px' }}>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                                    <span style={{ fontSize: 10, fontWeight: 700, color: C.navy }}>{v.cargo}</span>
+                                    {v.score != null && <span style={{ fontSize: 9, color: '#059669', whiteSpace: 'nowrap' }}>{v.score}%</span>}
+                                  </div>
+                                  <div style={{ fontSize: 9, color: '#6B7280', marginTop: 1 }}>{v.empresa} · {v.fuente}</div>
+                                  {v.fragmento && <p style={{ fontSize: 9, color: '#374151', margin: '4px 0 0', lineHeight: 1.4 }}>{v.fragmento}</p>}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          <p style={{ fontSize: 10, color: '#6B7280', margin: 0, fontStyle: 'italic' }}>No hay vacantes en la muestra que mencionen esta skill.</p>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
                 {(() => {
                   const topSkillNames = new Set(topBrechas.map(b => b.skill));
                   const otrasBrechas = [...(skills?.brechas ?? [])]

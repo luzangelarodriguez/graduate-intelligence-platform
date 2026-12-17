@@ -818,6 +818,158 @@ def get_programs_catalog() -> list[dict[str, Any]]:
         return []
 
 
+@app.get("/api/programas/{program_id}/skill-detalle", tags=["programs"])
+def skill_detalle(program_id: int, skill: str = "") -> dict[str, Any]:
+    """Detalle de una skill en el mercado y en el currículo del programa.
+
+    Devuelve:
+    - vacantes: hasta 30 vacantes de la muestra de mercado que mencionan la skill,
+      con cargo, empresa, fuente, score y un fragmento de la descripción.
+    - en_programa: asignaturas cuyas microcurriculo_skills coinciden con la skill.
+    """
+    import re
+    import unicodedata
+
+    def _normalize(text: str) -> str:
+        """Minúsculas, sin tildes, sin caracteres especiales extra."""
+        nfkd = unicodedata.normalize("NFKD", text.lower())
+        return "".join(c for c in nfkd if not unicodedata.combining(c))
+
+    def _variants(skill_text: str) -> list[str]:
+        """Genera variantes singular/plural de la skill normalizada."""
+        base = _normalize(skill_text.strip())
+        if not base:
+            return []
+        variants = {base}
+        # plural simple: añade 's' si no termina en 's'
+        if not base.endswith("s"):
+            variants.add(base + "s")
+        # singular simple: quita 's' final si termina en 's' y tiene >3 chars
+        elif len(base) > 3:
+            variants.add(base[:-1])
+        return list(variants)
+
+    def _extract_fragment(description: str | None, skill_norm: str, variants: list[str]) -> str:
+        """Extrae ~250 chars alrededor de la primera mención de cualquier variante."""
+        if not description:
+            return ""
+        # Strip HTML tags
+        clean = re.sub(r"<[^>]+>", " ", description)
+        clean = re.sub(r"\s+", " ", clean).strip()
+        low = _normalize(clean)
+        # Find first mention of any variant
+        pos = -1
+        for v in variants:
+            idx = low.find(v)
+            if idx != -1 and (pos == -1 or idx < pos):
+                pos = idx
+        if pos == -1:
+            return clean[:250]
+        start = max(0, pos - 80)
+        end = min(len(clean), pos + 170)
+        fragment = clean[start:end].strip()
+        if start > 0:
+            fragment = "…" + fragment
+        if end < len(clean):
+            fragment = fragment + "…"
+        return fragment
+
+    empty: dict[str, Any] = {
+        "program_id": program_id,
+        "skill": skill,
+        "vacantes": [],
+        "en_programa": [],
+    }
+    if not skill or not skill.strip():
+        return empty
+
+    variants = _variants(skill)
+    if not variants:
+        return empty
+
+    # Build JSONB containment check for skills_empleo (array of strings)
+    # We check each variant against the jsonb array elements
+    try:
+        from api.database import connection
+        from api.market_sample import _MARKET_SAMPLE_CTE
+
+        # Parameterized skill filter: unnest skills_empleo and compare normalised text.
+        # We use a lateral unnest so we don't need dynamic SQL construction.
+        variant_placeholders = ", ".join(["%s"] * len(variants))
+
+        sql = f"""
+        WITH {_MARKET_SAMPLE_CTE}
+        SELECT
+            j.title                             AS cargo,
+            j.company                           AS empresa,
+            j.source                            AS fuente,
+            m.role_alignment                    AS score,
+            j.description                       AS description,
+            j.responsibilities                  AS responsibilities
+        FROM market_sample m
+        JOIN jobs j ON j.id::text = m.empleo_id
+        WHERE m.especializacion_id = %s
+          AND EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements_text(m.skills_empleo) AS se(skill_text)
+              WHERE translate(lower(se.skill_text),
+                              'áéíóúàèìòùäëïöüâêîôûãõñ',
+                              'aeiouaeiouaeiouaeiouaon') = ANY(ARRAY[{variant_placeholders}])
+          )
+        ORDER BY m.role_alignment DESC NULLS LAST
+        LIMIT 30
+        """
+
+        params_vacantes = [program_id] + variants
+
+        # Skills en programa
+        sql_programa = """
+        SELECT DISTINCT mc.asignatura
+        FROM microcurriculos mc
+        JOIN microcurriculo_skills mcs ON mcs.microcurriculo_id = mc.id
+        WHERE mc.specialization_id = %s
+          AND translate(lower(mcs.skill_normalized),
+                        'áéíóúàèìòùäëïöüâêîôûãõñ',
+                        'aeiouaeiouaeiouaeiouaon') = ANY(ARRAY[{variant_placeholders}])
+        ORDER BY mc.asignatura
+        """.format(variant_placeholders=variant_placeholders)
+
+        params_programa = [program_id] + variants
+
+        with connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, params_vacantes)
+                rows_v = cur.fetchall()
+                cur.execute(sql_programa, params_programa)
+                rows_p = cur.fetchall()
+
+        vacantes = []
+        for r in rows_v:
+            cargo, empresa, fuente, score, description, responsibilities = r
+            # Combine description + responsibilities for fragment search
+            full_text = " ".join(filter(None, [description, responsibilities]))
+            fragment = _extract_fragment(full_text, _normalize(skill), variants)
+            vacantes.append({
+                "cargo":    str(cargo or ""),
+                "empresa":  str(empresa or ""),
+                "fuente":   str(fuente or ""),
+                "score":    round(float(score), 2) if score is not None else None,
+                "fragmento": fragment,
+            })
+
+        en_programa = [{"asignatura": str(r[0] or "")} for r in rows_p]
+
+        return {
+            "program_id": program_id,
+            "skill": skill,
+            "vacantes": vacantes,
+            "en_programa": en_programa,
+        }
+    except Exception as exc:
+        logger.error("skill_detalle error program_id=%s skill=%r: %s", program_id, skill, exc)
+        return empty
+
+
 @app.get("/api/programs/oferta-demanda/{program_id}", tags=["programs"])
 def oferta_demanda(program_id: int) -> dict[str, Any]:
     """Oferta y Demanda Académica: datos SNIES del programa propio + universo comparable."""
