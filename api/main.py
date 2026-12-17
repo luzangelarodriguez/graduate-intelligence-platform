@@ -769,8 +769,6 @@ def get_programs_catalog() -> list[dict[str, Any]]:
         _BASE_WHERE = """
             FROM especializaciones e
             WHERE EXISTS (
-                SELECT 1 FROM ml_program_job_matches m WHERE m.especializacion_id = e.id
-            ) OR EXISTS (
                 SELECT 1 FROM microcurriculos mc WHERE mc.specialization_id = e.id
             )
         """

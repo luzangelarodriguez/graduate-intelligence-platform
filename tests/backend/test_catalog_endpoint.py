@@ -191,7 +191,10 @@ def test_catalog_sql_uses_correct_microcurriculos_column() -> None:
         "get_programs_catalog must reference mc.specialization_id (the real column name)"
     )
 
-    # 4. ml_program_job_matches join must still use m.especializacion_id (correct)
-    assert "m.especializacion_id" in catalog_body, (
-        "get_programs_catalog must still use m.especializacion_id for ml_program_job_matches"
+    # 4. get_programs_catalog must NOT reference ml_program_job_matches:
+    # the catalog shows only programs with microcurrículos loaded, not programs
+    # that merely have match rows (which could include noise programs).
+    assert "ml_program_job_matches" not in catalog_body, (
+        "get_programs_catalog must not reference ml_program_job_matches; "
+        "the catalog filter is based solely on microcurriculos presence"
     )

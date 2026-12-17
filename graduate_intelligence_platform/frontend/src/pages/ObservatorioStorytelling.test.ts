@@ -190,8 +190,8 @@ describe('mergeCatalog', () => {
     expect(found!.periodicidad).toBeNull();
   });
 
-  it('includes static programs not returned by API', () => {
-    // Pass only one API row (not covering all PROGRAMS)
+  it('when apiRows is non-empty, only programs from the API appear (no static fallback appended)', () => {
+    // The API returned only one program — the selector should show ONLY that one.
     const apiRows = [
       {
         id: knownId,
@@ -204,10 +204,22 @@ describe('mergeCatalog', () => {
       },
     ];
     const merged = mergeCatalog(apiRows);
-    // All static programs should still be present
+    // Only the API-returned program should be in the list.
+    expect(merged.length).toBe(1);
+    expect(merged[0].id).toBe(knownId);
+    // Static programs absent from the API are NOT appended.
+    const staticAbsent = PROGRAMS.filter(p => p.id !== knownId);
+    for (const p of staticAbsent) {
+      expect(merged.some(m => m.id === p.id)).toBe(false);
+    }
+  });
+
+  it('when apiRows is empty, includes all static programs (API-failure fallback)', () => {
+    const merged = mergeCatalog([]);
     for (const p of PROGRAMS) {
       expect(merged.some(m => m.id === p.id)).toBe(true);
     }
+    expect(merged.length).toBe(PROGRAMS.length);
   });
 
   it('merged list works with nivelForId and firstProgramOfNivel', () => {
@@ -275,6 +287,29 @@ describe('mergeCatalog', () => {
     expect(nivelForId(13, merged)).toBe('especializacion');
     const espList = merged.filter(p => p.nivel === 'especializacion');
     expect(espList.some(p => p.id === 13)).toBe(true);
+  });
+
+  it('deep link with ID not in catalog falls back to first program of guessed nivel', () => {
+    // Simulate: ?program=150 but catalog no longer contains 150 (e.g. removed or no microcurrículos).
+    const catalogWithout150 = PROGRAMS.filter(p => p.id !== 150);
+    const urlParamId = 150;
+    // nivelForId with static PROGRAMS guesses 'pregrado'
+    const guessedNivel = nivelForId(urlParamId); // uses static PROGRAMS
+    expect(guessedNivel).toBe('pregrado');
+    // firstProgramOfNivel picks first pregrado from the catalog that doesn't have 150
+    const fallbackId = firstProgramOfNivel(guessedNivel, catalogWithout150);
+    const fallbackProg = catalogWithout150.find(p => p.id === fallbackId);
+    expect(fallbackProg).toBeDefined();
+    expect(fallbackProg!.nivel).toBe('pregrado');
+  });
+
+  it('deep link with completely unknown ID falls back to first especializacion', () => {
+    // ID 9999 is not in PROGRAMS or catalog: nivelForId defaults to 'especializacion'
+    const guessedNivel = nivelForId(9999);
+    expect(guessedNivel).toBe('especializacion');
+    const merged = mergeCatalog([]);
+    const fallbackId = firstProgramOfNivel(guessedNivel, merged);
+    expect(merged.find(p => p.id === fallbackId)?.nivel).toBe('especializacion');
   });
 
   it('deep link with API-only ID resolves using merged list', () => {
